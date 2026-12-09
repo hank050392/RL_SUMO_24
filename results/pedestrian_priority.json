@@ -1,0 +1,29 @@
+{
+  "threshold_s": 60,
+  "scenario": "release",
+  "validation_seeds": [
+    721,
+    722,
+    723
+  ],
+  "candidates": [
+    {
+      "threshold_s": 60,
+      "complete_runs": 1,
+      "mean_peak_pedestrian_wait_s": 83.33333333333333,
+      "mean_vehicle_stop_s": 129.36800000000002
+    },
+    {
+      "threshold_s": 80,
+      "complete_runs": 0,
+      "mean_peak_pedestrian_wait_s": 99.66666666666667,
+      "mean_vehicle_stop_s": 111.918
+    },
+    {
+      "threshold_s": 100,
+      "complete_runs": 1,
+      "mean_peak_pedestrian_wait_s": 120.33333333333333,
+      "mean_vehicle_stop_s": 102.456
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+<connections>
+  <crossing node="C04" edges="N_in N_out" priority="true" width="4.0" />
+  <crossing node="C04" edges="E_in E_out" priority="true" width="4.0" />
+  <crossing node="C04" edges="S_in S_out" priority="true" width="4.0" />
+  <crossing node="C04" edges="W_in W_out" priority="true" width="4.0" />
+</connections>

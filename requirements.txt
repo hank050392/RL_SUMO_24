@@ -1,0 +1,5 @@
+eclipse-sumo==1.24.0
+libsumo==1.24.0
+traci==1.24.0
+sumolib==1.24.0
+numpy==2.3.5

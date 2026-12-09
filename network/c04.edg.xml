@@ -1,0 +1,10 @@
+<edges>
+  <edge id="N_in" from="N" to="C04" numLanes="3" speed="11.11" priority="3" sidewalkWidth="2.4" />
+  <edge id="N_out" from="C04" to="N" numLanes="3" speed="11.11" priority="3" sidewalkWidth="2.4" />
+  <edge id="E_in" from="E" to="C04" numLanes="2" speed="11.11" priority="2" sidewalkWidth="2.4" />
+  <edge id="E_out" from="C04" to="E" numLanes="2" speed="11.11" priority="2" sidewalkWidth="2.4" />
+  <edge id="S_in" from="S" to="C04" numLanes="3" speed="11.11" priority="3" sidewalkWidth="2.4" />
+  <edge id="S_out" from="C04" to="S" numLanes="3" speed="11.11" priority="3" sidewalkWidth="2.4" />
+  <edge id="W_in" from="W" to="C04" numLanes="2" speed="11.11" priority="2" sidewalkWidth="2.4" />
+  <edge id="W_out" from="C04" to="W" numLanes="2" speed="11.11" priority="2" sidewalkWidth="2.4" />
+</edges>

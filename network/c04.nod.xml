@@ -1,0 +1,7 @@
+<nodes>
+  <node id="C04" x="0" y="0" type="traffic_light" />
+  <node id="N" x="0" y="260" type="priority" />
+  <node id="E" x="260" y="0" type="priority" />
+  <node id="S" x="0" y="-260" type="priority" />
+  <node id="W" x="-260" y="0" type="priority" />
+</nodes>

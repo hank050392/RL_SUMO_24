@@ -1,0 +1,40 @@
+{
+  "python_evaluation": "3.12.16",
+  "sumo": "1.24.0",
+  "training_seed": 47,
+  "training_episodes": 105,
+  "selected_checkpoint_episode": 40,
+  "selected_validation_cost": 110.839,
+  "paired_evaluation_seeds": [
+    981,
+    982,
+    983,
+    984,
+    985,
+    986,
+    987,
+    988
+  ],
+  "artifact_sha256": {
+    "network/c04.net.xml": "f22e8f1ab7cb25d1e019bb485c9b67a667b33fc54a4901e9f85a5aa1c50ea345",
+    "data/c04_turns.csv": "68d4d447c61bb70b53f4e87b10ac8420ed946df6fd1b2067d7a7b87d6b6de0d6",
+    "results/dqn.npz": "d5ccf4e377a8f04794aa92a5e72beecee06d44fbbfb1de4b9ad59227bdb9b3e5",
+    "results/runs.csv": "7f4871a054dfa201261183d02b5507ade58cde43a8842207150bd5fbb999183c",
+    "results/training.csv": "e5aba410517b75edc61039c83153881b147dc865aa947110d7d0b641548162d8",
+    "results/pedestrian_priority.json": "3a1b4130ce289fc80627cdd995da8c0977b1364da49675bd1feaa2ffef96f124",
+    "results/ppo.npz": "eb684764f27811d69e4b7613544e09cdbb873d8918983e1cb10bf50bcbd4bca4",
+    "results/ppo_training.csv": "6c4b34245be7d232c6e99a630baba477264d0859c56307957e8c63f9a2be6eb4"
+  },
+  "numpy_training": "2.3.5",
+  "numpy_evaluation": "2.5.5",
+  "evaluation_runs": 144,
+  "dqn_training_steps": 14293,
+  "ppo_training": {
+    "seed": 47,
+    "steps": 14293,
+    "episodes": 104,
+    "selected_checkpoint_episode": 30,
+    "selected_validation_cost": 151.044,
+    "numpy": "2.5.5"
+  }
+}

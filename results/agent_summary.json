@@ -1,0 +1,52 @@
+[
+  {
+    "policy": "fixed",
+    "runs": 8,
+    "cleared": 1,
+    "violations": 0,
+    "vehicle_stop_s": 114.5,
+    "pedestrian_stop_s": 36.73,
+    "west_peak_queue": 41.0,
+    "peak_pedestrian_wait_s": 85.88
+  },
+  {
+    "policy": "event",
+    "runs": 8,
+    "cleared": 8,
+    "violations": 0,
+    "vehicle_stop_s": 125.36,
+    "pedestrian_stop_s": 38.72,
+    "west_peak_queue": 52.25,
+    "peak_pedestrian_wait_s": 120.75
+  },
+  {
+    "policy": "balanced",
+    "runs": 8,
+    "cleared": 7,
+    "violations": 0,
+    "vehicle_stop_s": 125.4,
+    "pedestrian_stop_s": 32.76,
+    "west_peak_queue": 56.88,
+    "peak_pedestrian_wait_s": 112.5
+  },
+  {
+    "policy": "venue",
+    "runs": 8,
+    "cleared": 8,
+    "violations": 0,
+    "vehicle_stop_s": 143.4,
+    "pedestrian_stop_s": 40.65,
+    "west_peak_queue": 40.62,
+    "peak_pedestrian_wait_s": 120.38
+  },
+  {
+    "policy": "pedestrian",
+    "runs": 8,
+    "cleared": 1,
+    "violations": 0,
+    "vehicle_stop_s": 172.1,
+    "pedestrian_stop_s": 19.91,
+    "west_peak_queue": 62.75,
+    "peak_pedestrian_wait_s": 62.38
+  }
+]
