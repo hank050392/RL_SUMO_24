@@ -17,7 +17,8 @@ from ppo import PPO
 from traffic_agent import DEFAULT_GOAL, GOALS, TrafficAgent
 from simulation import DECISION, DEFAULT_PEDESTRIAN_PRIORITY_S, Junction, PERIODS
 from traffic_csv import TRACK_HEADER, load_traffic_csv
-from video_import import VideoImport
+from video_import import ARMS, VideoImport, infer_missing_arm
+from scene_network import csv_scene, simulate_scene, suggest_arms, suggest_lane_counts
 
 ROOT = Path(__file__).resolve().parent
 PHASE_LABELS = ("崇德路南北向", "崇德十九路東西向", "行人專用")
@@ -76,24 +77,36 @@ class Console:
                 custom = self.csv_traffic
             else:
                 raise ValueError("請先匯入 MP4 或 CSV。")
+        missing_arm = ""
+        if custom is not None and custom.source == "video":
+            layout = options.get("video_layout", "cross")
+            if layout == "auto":
+                missing_arm = infer_missing_arm(custom.rows)
+            elif layout in tuple(ARMS):
+                missing_arm = layout
+            elif layout != "cross":
+                raise ValueError("路口形狀設定無效。")
+        if missing_arm and any(missing_arm in (arm, exit_arm) for _, _, arm, exit_arm in custom.rows):
+            raise ValueError("所選缺口方向仍有辨識到的車流。請改選正確的缺口或十字路口。")
         self.advisor, self.goal = self.read_advisor(options), self.read_goal(options, custom is not None)
         if self.env is not None:
             self.env.close()
             self.env = None
         duration, rows = (custom.duration, custom.rows) if custom is not None else (900, None)
         if custom is not None and (self.plan_key is None or self.plan_key[0] is not custom
-                                   or self.plan_key[1] != seed):
+                                   or self.plan_key[1:] != (seed, missing_arm)):
             schedule = infer_schedule(custom)
-            self.video_replay = replay_reference(custom, seed, schedule) if schedule else None
+            self.video_replay = replay_reference(custom, seed, schedule, missing_arm=missing_arm) if schedule else None
             self.initial_green = self.video_replay["initial_green"] if self.video_replay else 0
             self.clearance_plan = find_clearance_plan(
                 custom, seed, lambda env: self.agent.plan(env, "balanced")["target"],
-                initial_green=self.initial_green)
-            self.plan_key = (custom, seed)
+                initial_green=self.initial_green, missing_arm=missing_arm)
+            self.plan_key = (custom, seed, missing_arm)
         self.env = Junction(scenario, seed, duration=duration, rows=rows,
                             pedestrian_priority_s=self.priority_for(mode),
                             decision=1 if custom is not None else DECISION,
-                            initial_green=self.initial_green if custom is not None else 0)
+                            initial_green=self.initial_green if custom is not None else 0,
+                            missing_arm=missing_arm)
         self.session = uuid.uuid4().hex
         self.video_traffic = custom
         self.agent_only = True
@@ -339,6 +352,22 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/video":
             self.json(self.console.video_import.snapshot())
             return
+        if self.path.startswith("/api/video/scene/"):
+            parts = self.path.removeprefix("/api/video/scene/").split("/")
+            result = self.console.video_import.scene_result(parts[0])
+            if result and result[1] is not None and parts[1:] == ["background"]:
+                self.respond(200, result[1], "image/jpeg")
+            elif result and len(parts) == 1:
+                scene = result[0]
+                center = [.5, .5]
+                csv = "csv_demand" in scene
+                arms = scene["arms"] if csv else suggest_arms(scene, center)
+                lanes = [[1, 1] for _ in arms] if csv else suggest_lane_counts(scene, center, arms)
+                self.json({"aspect": scene["aspect"], "has_background": result[1] is not None,
+                           "arms": arms, "lane_counts": lanes})
+            else:
+                self.json({"error": "找不到影片重建資料。"}, 404)
+            return
         if self.path == "/api/video/tracks":
             import io
             events = self.console.video_import.completed_events()
@@ -381,6 +410,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         files = {"/": ("web/index.html", "text/html"), "/style.css": ("web/style.css", "text/css"),
                  "/ui.js": ("web/ui.js", "application/javascript"),
+                 "/scene.js": ("web/scene.js", "application/javascript"),
                  "/api/results": ("results/summary.json", "application/json"),
                  "/api/agent-results": ("results/agent_summary.json", "application/json"),
                  "/api/traces": ("results/traces.json", "application/json")}
@@ -407,6 +437,23 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(200, path.read_bytes(), mime + "; charset=utf-8")
 
     def do_POST(self):
+        if self.path.startswith("/api/video/scene/") and self.path.endswith("/simulate"):
+            scene_id = self.path.removeprefix("/api/video/scene/").removesuffix("/simulate")
+            result = self.console.video_import.scene_result(scene_id)
+            if result is None:
+                self.json({"error": "找不到影片重建資料。"}, 404)
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 1 <= length <= 32768:
+                    raise ValueError("路網設定格式錯誤。")
+                config = json.loads(self.rfile.read(length))
+                if not isinstance(config, dict):
+                    raise ValueError("路網設定格式錯誤。")
+                self.json(simulate_scene(result[0], config))
+            except (ValueError, OSError) as error:
+                self.json({"error": str(error)}, 400)
+            return
         if self.path == "/api/traffic-csv":
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -417,25 +464,33 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("CSV 上傳不完整，請重新選取。")
                 data = load_traffic_csv(payload)
                 self.console.csv_traffic = data
-                self.json({"status": "ready", "duration": data.duration, "tracks": len(data.rows),
-                           "source": data.source, "has_exits": bool(data.exit_times)})
+                report = {"status": "ready", "duration": data.duration, "tracks": len(data.rows),
+                          "source": data.source, "has_exits": bool(data.exit_times)}
+                if self.headers.get("X-Video-View") == "scene":
+                    report["scene_id"] = self.console.video_import.register_scene(csv_scene(data))
+                self.json(report)
             except (ValueError, OSError) as error:
                 self.json({"error": str(error)}, 400)
             return
         if self.path == "/api/video":
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                region = json.loads(self.headers.get("X-Video-Region", "null"))
-                margin = float(self.headers.get("X-Entry-Margin", ".18"))
-                if (length <= 0 or not isinstance(region, list) or len(region) != 4
-                        or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in region)
-                        or region[2] - region[0] < 0.08 or region[3] - region[1] < 0.08):
-                    raise ValueError("請選擇影片並框出完整路口。")
-                left, top, right, bottom = region
-                dx, dy = margin * (right - left), margin * (bottom - top)
-                if not .02 <= margin <= .60 or min(left - dx, top - dy, 1 - right - dx, 1 - bottom - dy) <= 0:
-                    raise ValueError("外側進場線必須完整落在影片內，請調整綠框或外框距離。")
-                self.json(self.console.video_import.submit(self.rfile, length, region, margin), 202)
+                scene_view = self.headers.get("X-Video-View") == "scene"
+                if length <= 0:
+                    raise ValueError("請選擇影片。")
+                region, margin = None, .18
+                if not scene_view:
+                    region = json.loads(self.headers.get("X-Video-Region", "null"))
+                    margin = float(self.headers.get("X-Entry-Margin", ".18"))
+                    if (not isinstance(region, list) or len(region) != 4
+                            or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in region)
+                            or region[2] - region[0] < 0.08 or region[3] - region[1] < 0.08):
+                        raise ValueError("請選擇影片並框出完整路口。")
+                    left, top, right, bottom = region
+                    dx, dy = margin * (right - left), margin * (bottom - top)
+                    if not .02 <= margin <= .60 or min(left - dx, top - dy, 1 - right - dx, 1 - bottom - dy) <= 0:
+                        raise ValueError("外側進場線必須完整落在影片內，請調整綠框或外框距離。")
+                self.json(self.console.video_import.submit(self.rfile, length, region, margin, scene_view=scene_view), 202)
             except (ValueError, OSError) as error:
                 self.json({"error": str(error)}, 400)
             return

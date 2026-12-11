@@ -7,6 +7,7 @@ from math import ceil, hypot, isfinite
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock, Thread
+from uuid import uuid4
 
 ARMS = "NESW"
 ANALYSIS_FPS = 5
@@ -58,6 +59,7 @@ class Track:
     exit_arm: str | None = None
     exit_seen: float | None = None
     gate_arrival: float | None = None
+    number: int = 0
 
 
 @dataclass(frozen=True)
@@ -71,13 +73,27 @@ class VideoTraffic:
     entries: list = field(default_factory=list)
 
 
+def infer_missing_arm(rows):
+    """Suggest a T only when three arms carry repeated traffic in both directions."""
+    incoming = Counter(arm for _, _, arm, _ in rows)
+    outgoing = Counter(exit_arm for _, _, _, exit_arm in rows)
+    used = incoming.keys() | outgoing.keys()
+    if len(used) == 3 and len(rows) >= 12 and all(
+            incoming[arm] >= 2 and outgoing[arm] >= 2 for arm in used):
+        return next(arm for arm in ARMS if arm not in used)
+    return ""
+
+
 class TurnTracker:
     def __init__(self, region, gate_margin=None):
-        self.left, self.top, self.right, self.bottom = region
+        self.region = region
+        if region is not None:
+            self.left, self.top, self.right, self.bottom = region
         self.gate_margin = gate_margin
         self.tracks = []
         self.events = []
         self.entries = []
+        self.next_number = 0
 
     def distance(self, arm, x, y):
         return {"N": self.top - y, "E": x - self.right,
@@ -88,6 +104,8 @@ class TurnTracker:
         return self.gate_margin * span
 
     def zone(self, x, y):
+        if self.region is None:
+            return None
         horizontal = self.left <= x <= self.right
         vertical = self.top <= y <= self.bottom
         if horizontal and vertical:
@@ -154,7 +172,11 @@ class TurnTracker:
         for j, (x, y) in enumerate(centers):
             if j not in detections_used:
                 zone = self.zone(x, y)
-                self.tracks.append(Track(x, y, time, zone if zone and zone in ARMS else None, time))
+                self.tracks.append(Track(x, y, time, zone if zone and zone in ARMS else None,
+                                         time, number=self.next_number))
+                self.next_number += 1
+        return [[track.number, round(float(track.x), 4), round(float(track.y), 4)]
+                for track in self.tracks if track.time == time]
 
 
 class VideoImport:
@@ -164,32 +186,36 @@ class VideoImport:
         self.report = {"status": "idle"}
         self.traffic = None
         self.completed = None
+        self.scene = None
 
-    def submit(self, source, length, region, gate_margin=.18):
+    def submit(self, source, length, region, gate_margin=.18, scene_view=False):
+        if find_spec("cv2") is None:
+            raise ValueError("請先執行 python -m pip install -r requirements-camera.txt")
         with self.lock:
             if self.report["status"] == "analyzing":
                 raise ValueError("上一段影片還在分析。")
-        if find_spec("cv2") is None:
-            raise ValueError("請先執行 python -m pip install -r requirements-camera.txt")
-        # Copy a bounded HTTP body to a file so the analysis does not load the video into RAM.
-        with NamedTemporaryFile(suffix=".mp4", delete=False) as temp:
-            path = Path(temp.name)
-            try:
+            previous = self.report
+            self.report = {"status": "analyzing", "progress": 0, "tracks": 0}
+        path = None
+        try:
+            with NamedTemporaryFile(suffix=".mp4", delete=False) as temp:
+                path = Path(temp.name)
                 while length:
                     chunk = source.read(min(length, 1024 * 1024))
                     if not chunk:
                         raise ValueError("影片上傳不完整，請重新選取。")
                     temp.write(chunk)
                     length -= len(chunk)
-            except BaseException:
+            Thread(target=self.analyze, args=(path, region, gate_margin, scene_view), daemon=True).start()
+        except BaseException:
+            if path is not None:
                 path.unlink(missing_ok=True)
-                raise
-        with self.lock:
-            self.report = {"status": "analyzing", "progress": 0, "tracks": 0}
-        Thread(target=self.analyze, args=(path, region, gate_margin), daemon=True).start()
+            with self.lock:
+                self.report = previous
+            raise
         return self.snapshot()
 
-    def analyze(self, path, region, gate_margin=.18):
+    def analyze(self, path, region, gate_margin=.18, scene_view=False):
         capture = None
         try:
             detector = AerialDetector(self.model)
@@ -199,15 +225,36 @@ class VideoImport:
             total = capture.get(cv.CAP_PROP_FRAME_COUNT)
             if not capture.isOpened() or not isfinite(fps) or fps <= 0:
                 raise ValueError("無法讀取影片。請試用可播放的 MP4 影片。")
-            tracker = TurnTracker(region, gate_margin=gate_margin)
+            tracker = TurnTracker(None if scene_view else region, gate_margin=gate_margin)
             stride = max(1, round(fps / ANALYSIS_FPS))
+            if scene_view and isfinite(total) and total > 0:
+                stride = max(stride, ceil(total / 3000))
             frame = 0
+            scene_frames, backgrounds = [], []
+            next_scene_time = 0
+            scene_interval = stride / fps
+            background_gap = max(1, ceil(total / (15 * stride))) if isfinite(total) and total > 0 else 20
             while capture.grab():
                 if frame % stride == 0:
                     ok, image = capture.retrieve()
                     if not ok:
                         raise ValueError("影片解碼中斷，請確認檔案完整。")
-                    tracker.update(detector.boxes(image), frame / fps)
+                    time = frame / fps
+                    points = tracker.update(detector.boxes(image), time)
+                    if scene_view:
+                        if time >= next_scene_time:
+                            scene_frames.append([round(time, 3), points])
+                            # Keep the full time range if duration metadata is missing.
+                            if len(scene_frames) >= 3200:
+                                scene_frames = scene_frames[::2]
+                                scene_interval *= 2
+                            next_scene_time = time + scene_interval * 0.97
+                        if len(backgrounds) < 15 and frame % (background_gap * stride) == 0:
+                            height, width = image.shape[:2]
+                            scale = min(1, 960 / max(width, height))
+                            backgrounds.append(cv.resize(image, (max(1, round(width * scale)),
+                                                                 max(1, round(height * scale))),
+                                                         interpolation=cv.INTER_AREA))
                     if frame % (stride * 5) == 0:
                         with self.lock:
                             self.report.update(progress=min(99, int(100 * frame / total)) if total > 0 else 0,
@@ -215,6 +262,22 @@ class VideoImport:
                 frame += 1
             if total > 0 and frame + 1 < total:
                 raise ValueError("影片解碼中斷，請確認檔案完整。")
+            if scene_view:
+                if not backgrounds:
+                    raise ValueError("影片沒有可用影格。")
+                scene_id = uuid4().hex
+                background = detector.np.median(backgrounds, axis=0).astype(detector.np.uint8)
+                ok, jpeg = cv.imencode(".jpg", background, [cv.IMWRITE_JPEG_QUALITY, 88])
+                if not ok:
+                    raise ValueError("無法產生影片底圖。")
+                scene = {"id": scene_id, "duration": round(frame / fps, 3), "frames": scene_frames,
+                         "aspect": background.shape[1] / background.shape[0]}
+                with self.lock:
+                    self.scene = (scene_id, scene, jpeg.tobytes())
+                    self.report = {"status": "ready", "tracks": 0, "progress": 100,
+                                   "duration": scene["duration"], "scene_id": scene_id,
+                                   "has_detections": any(points for _, points in scene_frames)}
+                return
             if not tracker.events:
                 raise ValueError("沒有完整穿過兩道計數線的車輛。請調整計數框或選用較完整的俯視影片。")
             origin = min(event[0] for event in tracker.events)
@@ -241,6 +304,18 @@ class VideoImport:
             if capture is not None:
                 capture.release()
             path.unlink(missing_ok=True)
+
+    def register_scene(self, scene):
+        scene_id = uuid4().hex
+        with self.lock:
+            if self.report["status"] == "analyzing":
+                raise ValueError("上一段影片還在分析。")
+            self.scene = (scene_id, scene, None)
+        return scene_id
+
+    def scene_result(self, scene_id):
+        with self.lock:
+            return self.scene[1:] if self.scene and self.scene[0] == scene_id else None
 
     def snapshot(self):
         with self.lock:

@@ -4,180 +4,169 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0a111b">
-  <title>洲際交管 Agent</title>
+  <title>路口交管 Agent</title>
   <link rel="stylesheet" href="/style.css">
+  <script src="/scene.js" defer></script>
   <script src="/ui.js" defer></script>
 </head>
 <body>
 <header class="top">
   <div class="identity"><span class="brand" aria-hidden="true"><i></i><i></i><i></i></span>
-    <div><strong>洲際交管 Agent</strong><span>TAICHUNG EVENT TRAFFIC</span></div>
+    <div><strong>路口交管 Agent</strong><span>SUMO TRAFFIC CONTROL LAB</span></div>
   </div>
-  <nav aria-label="頁面"><button id="live-tab" class="nav active">指揮台</button><button id="results-tab" class="nav">實驗結果</button></nav>
   <span class="status simulation"><i></i> SUMO 模擬</span>
 </header>
 <main>
   <div class="heading">
     <div>
-      <div class="crumb" id="location-crumb">臺中洲際棒球場 ／ C04</div>
-      <h1 id="location-title">崇德路 × 崇德十九路</h1>
-      <p id="subtitle">大型活動車流與行人疏導</p>
+      <div class="crumb">SUMO 交通模擬</div>
+      <h1>路口交管指揮台</h1>
+      <p>匯入路口車流，比較號誌方案的通行時間。</p>
     </div>
-    <div id="scenario-tools">
-      <label for="scenario">車流情境</label>
-      <select id="scenario">
-        <option value="release">模擬散場</option><option value="game">球賽日傍晚 · 轉向流量實測</option>
-        <option value="day">球賽日上午 · 轉向流量實測</option>
-        <option value="video" hidden>匯入車流</option>
-      </select>
-      <button id="reset" title="重新開始目前情境">↻ 重設</button>
-    </div>
+    <button id="reset" type="button" disabled>↻ 重設播放</button>
   </div>
   <section id="live-view">
-    <details class="panel video-import" id="video-import">
+    <details class="panel video-import" id="video-import" open>
       <summary>匯入路口車流</summary>
       <div class="import-content">
         <label for="import-format">匯入格式</label>
         <select id="import-format"><option value="video">MP4 影片</option><option value="csv">CSV 車流資料</option></select>
-        <label id="import-file-label" for="video-file">選擇固定視角的十字路口 MP4 影片</label>
+        <label id="import-file-label" for="video-file">選擇固定視角的路口 MP4 影片</label>
         <input id="video-file" type="file" accept="video/mp4,.mp4">
-        <p id="csv-instruction" hidden>可匯入逐車軌跡或時段轉向流量。時段資料會產生模擬到車時刻。</p>
-        <div class="import-preview" id="import-preview" hidden>
-          <video id="video-preview" muted playsinline preload="auto" aria-label="框選路口用的影片預覽"></video>
-          <div id="video-entry-region" aria-hidden="true"></div>
-          <div id="video-region" aria-hidden="true"></div>
-        </div>
-        <p id="import-instruction" hidden>點路口兩個對角，將綠框對齊各方向的出口。藍框是進場線，請調到約距停止線 30 公尺的位置，並讓外框完整留在畫面內。</p>
-        <label id="entry-margin-label" hidden>進場線外擴比例 <input id="entry-margin" type="number" min="2" max="60" value="18">%</label>
-        <div class="import-actions">
-          <button id="video-analyze" class="primary" disabled>分析影片並開始模擬</button>
-          <a id="video-csv" class="button" href="/api/video/turns" hidden>下載轉向流量 CSV</a>
-          <a id="track-csv" class="button" href="/api/video/tracks" hidden>下載逐車軌跡 CSV</a>
-        </div>
+        <button id="video-analyze" class="primary" disabled>分析影片並生成路網</button>
         <progress id="import-progress" max="100" value="0" aria-label="影片分析進度" hidden></progress>
         <p id="import-status" role="status"></p>
       </div>
     </details>
-    <section class="panel mission" id="mission">
-      <div><h2>交管任務</h2><p>為目前路況選擇目標，查看 Agent 建議後再決定是否採用。</p></div>
-      <select id="goal" aria-label="交管任務">
-        <option value="clearance" id="goal-clearance" hidden>最快清空車流</option>
-        <option value="balanced">人車均衡</option>
-        <option value="venue" id="goal-venue">優先疏散球場側</option>
-        <option value="pedestrian">優先降低行人等待</option>
-      </select>
+    <section class="panel mission">
+      <div><h2>交管任務</h2><p>選擇目標，確認 Agent 建議後執行下一步。</p></div>
+      <div class="mission-controls">
+        <select id="goal" aria-label="交管任務">
+          <option value="clearance">最快清空車流</option>
+          <option value="balanced">車流均衡</option>
+          <option value="priority">優先疏散指定入口</option>
+          <option disabled>優先降低行人等待（需行人資料）</option>
+        </select>
+        <select id="priority-arm" aria-label="優先疏散入口" hidden></select>
+      </div>
     </section>
     <div class="stats">
-      <article><span>路口排隊</span><strong id="queue">0 <small>輛</small></strong></article>
-      <article><span id="west-label">球場側排隊</span><strong id="west">0 <small>輛</small></strong></article>
-      <article><span>行人等候</span><strong id="peds">0 <small>人</small></strong></article>
-      <article><span>已完成通行</span><strong id="passed">0 <small>輛</small></strong></article>
+      <article><span>路口排隊</span><strong id="scene-queue">—</strong></article>
+      <article><span id="priority-label">最高入口排隊</span><strong id="scene-priority-queue">—</strong></article>
+      <article><span>行人等候</span><strong title="匯入車流目前沒有行人資料">—</strong></article>
+      <article><span>已完成通行</span><strong id="scene-arrived">—</strong></article>
     </div>
     <div class="work">
       <section class="panel map-panel">
-        <div class="panel-head"><div><h2>路口即時畫面</h2><p>SUMO 位置與號誌同步</p></div><span id="phase" class="status phase">南北向放行</span></div>
+        <div class="panel-head">
+          <div><h2>路口即時畫面</h2><p id="scene-description" role="status">SUMO 位置與號誌同步</p></div>
+          <span id="scene-phase" class="status phase">等待匯入</span>
+        </div>
         <div class="map-box">
-          <canvas id="map" aria-label="交通路口模擬，顯示車輛、行人和各方向燈號"></canvas>
-          <div class="north" aria-hidden="true"><b>↑</b>N</div>
-          <div class="legend"><span><i class="vehicle"></i>汽車當量</span><span><i class="walking"></i>行人</span><span><i class="stop"></i>停等車輛</span><span><i class="stop-line"></i>停止線</span></div>
+          <canvas id="map" aria-label="SUMO 路網、模擬車輛與號誌"></canvas>
+          <div id="map-empty" class="map-empty">匯入車流後，模擬會顯示在這裡。</div>
+          <div class="legend"><span><i class="vehicle"></i>車輛</span><span><i class="stop"></i>停等車輛</span><span><i class="stop-line"></i>停止線</span></div>
         </div>
         <div class="transport">
-          <button id="play" class="play" title="在 SUMO 連續採用建議">▶ 自動展示</button>
-          <span id="clock" class="mono">00:00</span>
-          <progress id="progress" value="0" max="1350" aria-label="模擬進度"></progress>
-          <label class="speed-control">速度 <select id="speed" aria-label="播放速度"><option value="1">1×</option><option value="2" selected>2×</option><option value="4">4×</option></select></label>
+          <button id="scene-play" class="play" disabled>▶ 自動交管</button>
+          <output id="scene-clock" class="mono" for="scene-time">00:00</output>
+          <input type="range" id="scene-time" min="0" max="1" step="0.01" value="0" aria-label="SUMO 模擬時間" disabled>
+          <label class="speed-control">速度 <select id="scene-speed"><option value="1">1×</option><option value="2" selected>2×</option><option value="4">4×</option></select></label>
         </div>
-        <p id="play-status" class="play-status" role="status" hidden></p>
+        <details id="scene-calibration" hidden>
+          <summary>校正路口與車道</summary>
+          <p id="scene-calibration-help">先點路口中心，再點各方向較遠的道路中央。圖釘可重新設定。</p>
+          <div class="scene-frame">
+            <img id="scene-background" alt="用來標記道路的影片參考畫面">
+            <canvas id="scene-pins" aria-label="路口中心與各道路入口"></canvas>
+          </div>
+          <div id="scene-lane-settings" class="scene-lane-settings" hidden>
+            <p>依上方圖釘調整進入與離開路口的車道數。</p>
+            <div id="scene-lane-counts"></div>
+          </div>
+          <div class="transport scene-transport">
+            <button id="scene-restart">重標中心與道路</button>
+            <label>配置 <select id="scene-type"><option value="junction">單一路口</option><option value="roundabout">圓環</option></select></label>
+            <label id="scene-radius-label" hidden>圓環半徑 <input id="scene-radius" type="range" min="5" max="24" value="10"></label>
+            <button id="scene-generate" class="primary">生成 SUMO 模擬</button>
+          </div>
+        </details>
       </section>
       <div class="side">
         <section class="panel operator">
-          <div class="panel-head"><div><h2>操作台</h2><p>確認建議後執行下一步</p></div></div>
-          <div class="modes" role="group" aria-label="操作模式"><button id="signal" class="selected">Agent 建議</button><button id="manual">手動指揮</button></div>
-          <div class="advice" aria-live="polite"><div class="advice-top"><span>本次建議</span><span id="policy" class="chip">活動規則</span></div>
-            <h3 id="advice-title">準備模擬</h3><p id="advice-text">讀取路口資料</p><p id="score"></p></div>
-          <div class="actions"><button id="adopt" class="primary">採用建議</button><button id="hold">略過</button></div>
-          <div id="manual-choices" hidden><div class="manual-caption">手動指定下一個放行時相</div><div class="manual-buttons">
-            <button data-phase="0">崇德路</button><button data-phase="1">崇德十九路</button><button data-phase="2">行人</button>
-          </div></div>
-          <p id="error" class="error" role="alert"></p>
+          <div class="panel-head"><div><h2>操作台</h2><p id="scene-control-note">匯入後即可指揮</p></div></div>
+          <div class="modes" role="group" aria-label="操作模式">
+            <button id="signal" class="selected" aria-pressed="true">Agent 建議</button>
+            <button id="manual" aria-pressed="false">手動指揮</button>
+          </div>
+          <div class="advice"><div class="advice-top"><span>本次建議</span><span class="chip">交管 Agent</span></div>
+            <h3 id="scene-advice">等待匯入</h3>
+            <p id="advice-text">匯入車流後顯示放行建議。</p>
+            <p id="score"></p>
+          </div>
+          <div class="actions" id="agent-actions">
+            <button id="adopt" class="primary" disabled>採用建議</button><button id="hold" disabled>略過</button>
+          </div>
+          <div id="manual-choices" hidden>
+            <div class="manual-caption">指定下一個可用的放行時相</div>
+            <div class="manual-buttons" id="manual-buttons"></div>
+          </div>
+          <p id="control-error" class="error" role="alert"></p>
+          <div class="scene-actions">
+            <button id="scene-edit" type="button" disabled>校正路口與車道</button>
+          </div>
         </section>
-        <section class="panel approaches"><div class="panel-head"><div><h2>各方向排隊</h2><p>停止中的車輛</p></div></div><div id="directions"></div></section>
+        <section class="panel approaches">
+          <div class="panel-head"><div><h2>各方向排隊</h2><p>各入口停止中的車輛</p></div></div>
+          <div id="directions"><p>匯入車流後顯示入口。</p></div>
+        </section>
       </div>
     </div>
-    <section class="panel clearance-comparison" id="clearance-result" hidden>
-      <div class="panel-head"><div><h2>SUMO 清空結果</h2><p>兩組共用車流、路網、車速、讓車規則與起始燈號。車身中心進入出口道路時計數。</p></div></div>
-      <div class="clearance-body">
-        <div class="clearance-legend" id="clearance-legend" hidden>
-          <span><i></i>影片推估時序的 SUMO 重播</span>
-          <span class="current-series"><i></i>本次操作</span>
-        </div>
-        <canvas id="clearance-chart" class="clearance-plot" aria-label="SUMO 累積離開路口車數"></canvas>
-        <div class="table-scroll"><table>
-          <thead><tr><th>操作方式</th><th>已離開路口</th><th>最後一輛離開時間</th><th>最後到車後清空耗時</th><th>平均停等／輛</th></tr></thead>
-          <tbody id="clearance-rows"></tbody>
-        </table></div>
-        <p id="clearance-summary" role="status"></p>
-        <p id="clearance-note"></p>
-      </div>
-    </section>
-    <section class="panel camera-panel" id="camera-panel" hidden>
-      <div class="panel-head">
-        <div><h2 id="camera-source">C04 即時觀測</h2><p id="camera-scope">東西向單一觀測區。其餘來向、行人與現場燈號未觀測。</p></div>
-        <button id="camera-calibrate" disabled>調整觀測區</button>
-      </div>
-      <div class="camera-content">
-        <img id="camera-frame" alt="路口影像與車輛偵測框" hidden>
-        <div><p id="camera-status" role="status">正在取得畫面</p>
-          <p id="camera-detail"></p>
-          <p>MOTO 為機車。綠框在觀測區內，黃框為停等，灰框在區外。</p>
-        </div>
-      </div>
-    </section>
-    <section class="agent-review" id="agent-review">
+    <section class="agent-review">
       <div class="panel">
-        <div class="panel-head"><div><h2>方案比較</h2><p id="candidate-description">分數由路況、任務加權與模型推薦組成。</p></div></div>
-        <div class="table-scroll" id="candidate-table"><table><thead><tr><th>放行方案</th><th>路況</th><th>任務加分</th><th>影像加分</th><th>模型支持</th><th>總分</th></tr></thead>
-          <tbody id="candidate-rows"></tbody></table></div>
+        <div class="panel-head"><div><h2>方案比較</h2><p>依路況、任務加權與 SUMO 規劃評分。</p></div></div>
+        <div class="table-scroll"><table><thead><tr><th>放行方案</th><th>路況</th><th>任務加分</th><th>影像加分</th><th>模型支持</th><th>總分</th></tr></thead>
+          <tbody id="candidate-rows"><tr><td class="empty" colspan="6">匯入後顯示可用方案。</td></tr></tbody>
+        </table></div>
         <p class="footnote" id="tradeoff"></p>
       </div>
       <div class="panel">
         <div class="panel-head"><div><h2>執行結果與重新決策</h2><p>每次執行後，依新的 SUMO 路況評估下一步。</p></div></div>
         <div class="review-body">
-          <p id="feedback-summary">採用或略過建議後，顯示執行結果。</p>
+          <p id="feedback-summary" role="status">採用、略過或手動指定後，顯示執行結果。</p>
           <p id="feedback-values"></p>
-          <p id="feedback-next" aria-label="重新決策"></p>
-          <p>路況取自 SUMO。球賽日車流參考市府轉向調查，散場尖峰與人流為模擬設定。</p>
+          <p id="feedback-next"></p>
         </div>
       </div>
     </section>
+    <section class="panel clearance-comparison" id="scene-comparison" hidden>
+      <div class="panel-head"><div><h2>影片路網通行比較</h2>
+        <p>同一張 SUMO 路網、同一批車輛、相同到車時間與行駛路線</p>
+      </div></div>
+      <div class="clearance-body">
+        <div id="scene-comparison-legend" class="clearance-legend">
+          <span><i></i>影片推估時序的 SUMO 重播</span>
+          <span id="rl-series" class="current-series"><i></i>RL 最佳試跑</span>
+          <span id="controlled-series" hidden><i></i>操作後模擬</span>
+        </div>
+        <canvas id="scene-comparison-chart" class="clearance-plot" aria-label="影片路網抵達出口累積車輛數"></canvas>
+        <div class="table-scroll"><table>
+          <thead><tr><th>操作方式</th><th>抵達模擬出口</th><th>最後一輛已抵達時間</th><th>完全清空時間</th><th>平均停等／輛</th></tr></thead>
+          <tbody id="scene-comparison-rows"></tbody>
+        </table></div>
+        <p id="scene-comparison-summary" role="status"></p>
+        <p id="scene-comparison-note" class="footnote"></p>
+      </div>
+    </section>
     <section class="panel logs">
-      <div class="panel-head"><div><h2>操作紀錄</h2><p>保存 Agent 建議與操作員選擇</p></div><a href="/api/log" class="button">下載 CSV</a></div>
-      <div class="table-scroll"><table><thead><tr><th>模擬時間</th><th>模式</th><th>建議</th><th>執行目標</th><th>操作</th></tr></thead><tbody id="log"></tbody></table></div>
+      <div class="panel-head"><div><h2>操作紀錄</h2><p>記錄自動交管的號誌切換與手動操作</p></div>
+        <button id="download-log" disabled>下載 CSV</button></div>
+      <div class="table-scroll"><table><thead><tr><th>模擬時間</th><th>模式</th><th>建議</th><th>執行目標</th><th>操作</th><th>資料來源</th></tr></thead>
+        <tbody id="log"><tr><td class="empty" colspan="6">播放自動交管或執行指揮後，紀錄會顯示於此。</td></tr></tbody>
+      </table></div>
     </section>
   </section>
-  <section id="results-view" hidden>
-    <div class="panel agent-experiment">
-      <div class="panel-head"><div><h2>交管任務評估</h2><p>模擬散場，8 組配對車流。以固定時制、活動規則與各交管任務比較。</p></div></div>
-      <div class="table-scroll"><table><thead><tr><th>任務／策略</th><th>球場側最高排隊</th><th>車輛平均停止</th><th>行人平均停止</th><th>行人最久等待</th><th>完全清空</th></tr></thead>
-        <tbody id="agent-result-rows"></tbody></table></div>
-    </div>
-    <div class="panel results">
-      <div class="panel-head"><div><h2>控制策略比較</h2><p>每個情境 8 組配對車流種子，六種控制策略使用相同需求。</p></div><select id="result-scenario" aria-label="比較情境"><option value="release">模擬散場</option><option value="game">球賽日傍晚</option><option value="day">球賽日上午</option></select></div>
-      <div class="chart-tools">
-        <label for="result-metric">圖表指標</label>
-        <select id="result-metric">
-          <option value="vehicle_stop_s">車輛停止時間</option>
-          <option value="pedestrian_stop_s">行人停止時間</option>
-          <option value="peak_pedestrian_wait_s">行人最久等待</option>
-          <option value="clearance_rate">完全清空率</option>
-        </select>
-      </div>
-      <div id="chart"></div>
-      <div class="table-scroll"><table><thead><tr><th>策略</th><th>車輛停止／輛</th><th>行人停止／人</th><th>球場側最高排隊</th><th>行人最久等待</th><th>成功回合平均清空時間</th><th>完全清空</th></tr></thead><tbody id="results-table"></tbody></table></div>
-      <p class="footnote">車輛停止時間包含等待進入路網的時間。清空時間從停止產生需求起算，只統計完成清空的回合。排隊與時間皆為各回合指標的平均，行人最久等待取各回合的觀測峰值再平均。</p>
-    </div>
-  </section>
-  <footer><span>洲際棒球場周邊路口 · 課程模擬</span><span id="status-msg" role="status" aria-live="polite"></span></footer>
+  <footer><span>路口車流與號誌模擬</span></footer>
 </main>
 </body>
 </html>

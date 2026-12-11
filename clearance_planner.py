@@ -27,10 +27,10 @@ def planned_target(env, switches):
     return 1 - env.green if env.t in switches else env.green
 
 
-def evaluate_schedule(traffic, seed, switches, policy=None, decision=1, initial_green=0):
+def evaluate_schedule(traffic, seed, switches, policy=None, decision=1, initial_green=0, missing_arm=""):
     actual = []
     with Junction("video", seed, duration=traffic.duration, rows=traffic.rows,
-                  decision=decision, initial_green=initial_green) as env:
+                  decision=decision, initial_green=initial_green, missing_arm=missing_arm) as env:
         while not env.done:
             target = policy(env) if policy else planned_target(env, switches)
             if target != env.green and env.stage == "green":
@@ -44,19 +44,19 @@ def evaluate_schedule(traffic, seed, switches, policy=None, decision=1, initial_
     return tuple(actual), score
 
 
-def find_clearance_plan(traffic, seed, reactive_target, initial_green=0):
+def find_clearance_plan(traffic, seed, reactive_target, initial_green=0, missing_arm=""):
     """Compare legal schedules using the entire recorded arrival trace."""
     if traffic.duration > MAX_PLANNING_DURATION or len(traffic.rows) > MAX_PLANNING_CARS:
         return None
 
     runs = {}
 
-    queued, _ = evaluate_schedule(traffic, seed, (), Junction.rule, initial_green=initial_green)
-    reactive, _ = evaluate_schedule(traffic, seed, (), reactive_target, initial_green=initial_green)
+    queued, _ = evaluate_schedule(traffic, seed, (), Junction.rule, initial_green=initial_green, missing_arm=missing_arm)
+    reactive, _ = evaluate_schedule(traffic, seed, (), reactive_target, initial_green=initial_green, missing_arm=missing_arm)
 
     def test(switches):
         if switches not in runs:
-            runs[switches] = evaluate_schedule(traffic, seed, switches, initial_green=initial_green)
+            runs[switches] = evaluate_schedule(traffic, seed, switches, initial_green=initial_green, missing_arm=missing_arm)
 
     for switches in (queued, reactive, ()):
         test(switches)

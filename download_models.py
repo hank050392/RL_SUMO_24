@@ -1,4 +1,4 @@
-"""Download the two ONNX models shipped with C04 Traffic Agent v24."""
+"""Download and verify the ONNX models used by C04 Traffic Agent."""
 from hashlib import file_digest
 from pathlib import Path
 from shutil import copyfileobj
@@ -36,7 +36,7 @@ def main():
             with urlopen(url, timeout=60) as response, candidate.open("wb") as output:
                 copyfileobj(response, output)
             if checksum(candidate) != expected:
-                raise ValueError(f"{name}: SHA-256 checksum did not match v24")
+                raise ValueError(f"{name}: SHA-256 checksum did not match the expected model")
             candidate.replace(target)
             print(f"{name}: downloaded and verified")
         finally:

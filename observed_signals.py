@@ -31,11 +31,11 @@ def infer_schedule(traffic):
     return groups[0][0], tuple(switches)
 
 
-def replay_reference(traffic, seed, schedule):
+def replay_reference(traffic, seed, schedule, missing_arm=""):
     initial, switches = schedule
     recovery_at = ceil(max(traffic.exit_times))
     with Junction("video", seed, duration=traffic.duration, rows=traffic.rows,
-                  decision=1, initial_green=initial) as env:
+                  decision=1, initial_green=initial, missing_arm=missing_arm) as env:
         actual = []
         while not env.done:
             target = env.rule() if env.t >= recovery_at else planned_target(env, switches)

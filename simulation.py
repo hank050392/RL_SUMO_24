@@ -1,5 +1,6 @@
 """Demand generation and five-second decisions for a SUMO model of C04."""
 from collections import Counter
+from functools import lru_cache
 import csv
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,13 +19,15 @@ MAX_GREEN = (60, 55, 25)
 PED_PATHS = (("E", "W"), ("S", "N"), ("W", "E"), ("N", "S"))
 NET = ROOT / "network" / "c04.net.xml"
 
-def map_geometry():
-    network = ET.parse(NET).getroot()
+def map_geometry(network):
     edges = {edge.get("id"): edge for edge in network.findall("edge")}
     crossings = {edge.get("crossingEdges").split()[0][0]: edge.find("lane")
                  for edge in edges.values() if edge.get("function") == "crossing"}
     approaches = []
     for arm in ARMS:
+        if f"{arm}_in" not in edges:
+            approaches.append(None)
+            continue
         axis = 1 if arm in "NS" else 0
         lanes = [lane for lane in edges[f"{arm}_in"].findall("lane")
                  if lane.get("allow") != "pedestrian"]
@@ -39,26 +42,38 @@ def map_geometry():
         })
     return approaches
 
-MAP_APPROACHES = map_geometry()
+def phase_states(network, missing_arm):
+    phases = [phase.get("state") for phase in network.find("tlLogic").findall("phase")]
+    connections = {int(link.get("linkIndex")): link.get("from")
+                   for link in network.findall("connection") if link.get("tl") == "C04"}
+    if not missing_arm:
+        ns, ew = phases[1], phases[4]
+        ped = "".join("G" if connections[index].startswith(":C04_w") else "r"
+                      for index in range(len(ns)))
+        return ns, ew, ped
 
-def phase_states():
-    network = ET.parse(NET).getroot()
-    phases = network.find("tlLogic").findall("phase")
-    ns, ew = phases[1].get("state"), phases[4].get("state")
-    indices = {link.get("from") for link in network.findall("connection")
-               if link.get("tl") == "C04" and link.get("from").startswith(":C04_w")}
-    if len(indices) != 4 or len(ns) != len(ew):
-        raise ValueError("The network must supply four signalized crossings.")
-    ped = ["r"] * len(ns)
-    for link in network.findall("connection"):
-        if link.get("from") in indices and link.get("tl") == "C04":
-            ped[int(link.get("linkIndex"))] = "G"
-    return ns, ew, "".join(ped)
+    vehicle_states = []
+    for axis in ("NS", "EW"):
+        incoming = {index for index, origin in connections.items()
+                    if origin.endswith("_in") and origin[0] in axis}
+        phase = next((state for state in phases
+                      if {index for index, value in enumerate(state) if value in "Gg"
+                          and connections[index].endswith("_in")} == incoming), None)
+        if phase is None or not incoming:
+            raise ValueError(f"Invalid vehicle phases in T junction without {missing_arm}.")
+        vehicle_states.append("".join(value if index in incoming else "r"
+                                      for index, value in enumerate(phase)))
+    return (*vehicle_states, "r" * len(phases[0]))
 
-STATES = phase_states()
-RED = "r" * len(STATES[0])
-YELLOW = tuple("".join("y" if c in "Gg" and i != 2 else "r" for c in state)
-               for i, state in enumerate(STATES))
+
+@lru_cache(maxsize=5)
+def network_config(missing_arm):
+    path = NET if not missing_arm else NET.with_name(f"c04-t-{missing_arm.lower()}.net.xml")
+    network = ET.parse(path).getroot()
+    return path, map_geometry(network), phase_states(network, missing_arm)
+
+
+STATES = network_config("")[2]
 
 def demand(profile, seed, duration):
     """Return seeded departures. Each observed PCU is one car-equivalent."""
@@ -113,7 +128,8 @@ DEFAULT_PEDESTRIAN_PRIORITY_S = 100
 class Junction:
     """Own the single libsumo simulation. All commands affect the sandboxed model."""
     def __init__(self, profile, seed, duration=900, drain=450,
-                 pedestrian_priority_s=DEFAULT_PEDESTRIAN_PRIORITY_S, rows=None, decision=DECISION, initial_green=0):
+                 pedestrian_priority_s=DEFAULT_PEDESTRIAN_PRIORITY_S, rows=None, decision=DECISION, initial_green=0,
+                 missing_arm=""):
         self.pedestrian_priority_s = pedestrian_priority_s
         self.decision = decision
         self.peak_pedestrian_wait_s = 0
@@ -122,12 +138,21 @@ class Junction:
         self.duration = duration
         self.end_at = duration + drain
         self.rows = demand(profile, seed, duration) if rows is None else rows
+        if missing_arm and (profile != "video" or missing_arm not in tuple(ARMS)
+                            or any(kind != "car" or missing_arm in (arm, exit_arm)
+                                   for _, kind, arm, exit_arm in self.rows)):
+            raise ValueError("車流資料與所選 T 字路口不符。")
+        network, self.map_approaches, self.states = network_config(missing_arm)
+        self.missing_arm = missing_arm
+        self.red = "r" * len(self.states[0])
+        self.yellow = tuple("".join("y" if c in "Gg" and i != 2 else "r" for c in state)
+                            for i, state in enumerate(self.states))
         self.generated = Counter(row[1] for row in self.rows)
         self.paths = TemporaryDirectory()
         route_path = Path(self.paths.name) / "departures.rou.xml"
         write_routes(route_path, self.rows, approach_distance=30 if profile == "video" else None)
         try:
-            sumo.start(["sumo", "-n", str(NET), "-r", str(route_path), "--seed", str(seed),
+            sumo.start(["sumo", "-n", str(network), "-r", str(route_path), "--seed", str(seed),
                         "--no-step-log", "true", "--duration-log.disable", "true",
                         "--time-to-teleport", "-1", "--no-warnings", "true",
                         "--collision.action", "warn", "--collision.check-junctions", "true"])
@@ -164,7 +189,7 @@ class Junction:
         self.clearance_violations = 0
         self.closed = False
         self.junction_exits = {}
-        self._apply(STATES[self.green])
+        self._apply(self.states[self.green])
 
     def close(self):
         if not self.closed:
@@ -249,24 +274,24 @@ class Junction:
         if self.green == 2:
             self.stage = "clearance"
             self.change_at = self.t + 4
-            self._apply(RED)
+            self._apply(self.red)
         else:
             self.stage = "yellow"
             self.change_at = self.t + 3
-            self._apply(YELLOW[self.green])
+            self._apply(self.yellow[self.green])
 
     def _advance_phase(self):
         if self.stage == "yellow" and self.t >= self.change_at:
             self.stage = "clearance"
             self.change_at = self.t + 4
-            self._apply(RED)
+            self._apply(self.red)
         elif (self.stage == "clearance" and self.t >= self.change_at
               and not self.crossing_occupied and not self.junction_occupied):
             self.green = self.pending
             self.pending = None
             self.stage = "green"
             self.green_since = self.t
-            self._apply(STATES[self.green])
+            self._apply(self.states[self.green])
 
     def _tally(self):
         queues = [0] * 4
@@ -316,7 +341,8 @@ class Junction:
         self.approaching = approaching
         self.ped_queues, self.ped_oldest = pedestrian_waiting, pedestrian_oldest
         self.peak_pedestrian_wait_s = max(self.peak_pedestrian_wait_s, *pedestrian_oldest)
-        self.receiving = [sumo.edge.getLastStepOccupancy(f"{arm}_out") for arm in ARMS]
+        self.receiving = [sumo.edge.getLastStepOccupancy(f"{arm}_out") if arm != self.missing_arm
+                          else 0 for arm in ARMS]
         self.peak_west = max(self.peak_west, queues[3])
         self.peak_total = max(self.peak_total, sum(queues))
         while self.scheduled < len(self.rows) and self.rows[self.scheduled][0] < self.t:
@@ -384,5 +410,5 @@ class Junction:
                 "pending": self.pending, "allowed": self.allowed(), "queues": self.queues,
                 "oldest": self.oldest, "ped_queues": self.ped_queues, "ped_oldest": self.ped_oldest,
                 "receiving": [round(v, 1) for v in self.receiving],
-                "map_approaches": MAP_APPROACHES,
+                "map_approaches": self.map_approaches, "missing_arm": self.missing_arm,
                 "done": self.done, "results": self.results()}
