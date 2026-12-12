@@ -13,20 +13,15 @@ const videoScene = (() => {
   const goal = $("goal"), priorityArm = $("priority-arm");
   let mode = "signal", commands = [], review, reviewTime = -1, acting = false, runningConfig;
 
-  const logKey = "traffic-agent-operation-log";
   const logLimit = 500;
   const logHeader = ["模擬時間（秒）", "模式", "建議", "執行目標", "操作", "資料來源"];
-  const log = readLog();
+  const log = [];
   let sourceName = "", nextSignal = 0;
 
-  function readLog() {
-    try {
-      const entries = JSON.parse(localStorage.getItem(logKey) ?? "[]");
-      return Array.isArray(entries) ? entries.filter(entry => Array.isArray(entry) &&
-        entry.length === logHeader.length && entry.every(value => typeof value === "string")).slice(-logLimit) : [];
-    } catch {
-      return [];
-    }
+  function resetLog() {
+    log.length = 0;
+    emptyRow("log", logHeader.length, "本輪尚無操作紀錄。");
+    $("download-log").disabled = true;
   }
 
   function record(time, actionMode, suggested, target, action) {
@@ -40,11 +35,6 @@ const videoScene = (() => {
       table.lastElementChild.remove();
     }
     $("download-log").disabled = false;
-    try {
-      localStorage.setItem(logKey, JSON.stringify(log));
-    } catch {
-      // The table and CSV also work when browser storage is unavailable.
-    }
   }
 
   function makeRow(values, selected = false) {
@@ -81,18 +71,17 @@ const videoScene = (() => {
     const vehicles = frame?.[1] ?? [];
     const queues = new Map(simulation.approaches.map(arm => [arm.number, 0]));
     const traffic = new Map();
+    const longestWait = new Map();
     const priority = Number(priorityArm.value);
     const weight = (a, b) => traffic.get(a * 32 + b) ?? 0;
-    const add = (a, b, value) => traffic.set(a * 32 + b, weight(a, b) + value);
-    for (const [id, , , , arm, speed] of vehicles) {
+    for (const [id, , , , arm, speed, wait = 0] of vehicles) {
       if (!arm) continue;
-      if (speed < .1) queues.set(arm, queues.get(arm) + 1);
-      add(arm, simulation.demand[id][2], speed < .1 ? 2 : 1);
-    }
-    if (goal.value === "clearance") {
-      for (const [arrival, from, to] of simulation.demand) {
-        if (arrival > time && arrival <= time + 20) add(from, to, .5);
+      const movement = arm * 32 + simulation.demand[id][2];
+      if (speed < .1) {
+        queues.set(arm, queues.get(arm) + 1);
+        longestWait.set(movement, Math.max(longestWait.get(movement) ?? 0, wait));
       }
+      traffic.set(movement, (traffic.get(movement) ?? 0) + (speed < .1 ? 2 : .25));
     }
     const active = simulation.signals.findLast(([at]) => at <= time);
     const plannedState = simulation.agent_signals.findLast(([at]) => at <= time)?.[1];
@@ -103,9 +92,12 @@ const videoScene = (() => {
     const candidates = simulation.phases.map((phase, index) => {
       const current = green && phase.state === active[1];
       const road = phase.movements.reduce((sum, [a, b]) => sum + weight(a, b), 0);
-      const bonus = goal.value === "priority"
-        ? 2 * phase.movements.reduce((sum, [a, b]) => sum + (a === priority ? weight(a, b) : 0), 0)
-        : 0;
+      let bonus = 0;
+      if (goal.value === "priority") {
+        bonus = 2 * phase.movements.reduce((sum, [a, b]) => sum + (a === priority ? weight(a, b) : 0), 0);
+      } else if (goal.value === "longest") {
+        bonus = Math.max(0, ...phase.movements.map(([a, b]) => longestWait.get(a * 32 + b) ?? 0)) / 5;
+      }
       const plan = phase.state === planned ? 1 : 0;
       return {index, label: phaseLabel(phase, index), current, road, bonus, plan, allowed: current || !locked,
         total: road + bonus + plan};
@@ -131,7 +123,9 @@ const videoScene = (() => {
     $("scene-arrived").textContent = `${arrived} 輛`;
 
     const directions = $("directions");
+    directions.classList.toggle("empty", !queues.size);
     directions.replaceChildren();
+    if (!queues.size) directions.textContent = "目前沒有入口資料。";
     for (const [arm, count] of [...queues].sort(([a], [b]) => a - b)) {
       const line = document.createElement("div");
       line.className = "approach";
@@ -205,6 +199,7 @@ const videoScene = (() => {
     reviewTime = -1;
     priorityArm.replaceChildren();
     $("manual-buttons").replaceChildren();
+    $("directions").classList.add("empty");
     $("directions").textContent = "匯入車流後顯示入口。";
     $("control-error").textContent = $("score").textContent = $("tradeoff").textContent = "";
     $("advice-text").textContent = "匯入車流後顯示放行建議。";
@@ -500,7 +495,7 @@ const videoScene = (() => {
   }
 
   function recordPlayback(time, state, action) {
-    const plan = commands.length ? "操作後時序" : simulation.comparison.recommended ? "RL 驗證方案" : "對照時序";
+    const plan = commands.length ? "操作後時序" : simulation.comparison.agent ? "Q-learning 即時調整" : "SUMO 預設規則";
     record(time, "自動交管", plan, describeSignal(state), action);
   }
 
@@ -627,46 +622,46 @@ const videoScene = (() => {
 
   function renderComparison(data) {
     const panel = $("scene-comparison");
-    const {agent, baseline, baseline_type: basis, controlled, candidates, signalized, recommended} = data.comparison;
+    const {agent, baseline, baseline_type: basis, controlled,
+      training_episodes: episodes, signalized} = data.comparison;
     const seconds = (value) => value == null ? "—" : `${value.toFixed(1)} 秒`;
     const rows = $("scene-comparison-rows");
     rows.replaceChildren();
     const replayName = basis === "fixed" ? "SUMO 預設固定時制"
       : hasBackground ? "影片推估時序的 SUMO 重播" : "CSV 過線時序的 SUMO 重播";
-    const rlName = recommended ? "RL 驗證方案" : "RL 最佳試跑";
-    const series = [[rlName, agent], [replayName, baseline]];
+    const rlName = "Q-learning（加久候懲罰）";
+    const series = [[rlName, agent]];
+    series.push([replayName, baseline]);
     if (controlled) series.push(["操作後模擬", controlled]);
     for (const [name, result] of series) {
       const row = document.createElement("tr");
       for (const value of [name, result ? `${result.arrived}／${data.vehicles}` : "—",
-                           seconds(result?.last_arrival_s ?? result?.last_exit_s),
-                           result && result.arrived < data.vehicles ? "未清空" : seconds(result?.last_exit_s),
-                           seconds(result?.mean_wait_s)]) {
+                           result?.mean_wait_s == null ? "—" : `${result.mean_wait_s.toFixed(2)} 秒`,
+                           seconds(result?.max_stop_s),
+                           result?.over_60_count == null || !data.vehicles ? "—"
+                             : `${(100 * result.over_60_count / data.vehicles).toFixed(1)}%（${result.over_60_count}/${data.vehicles}）`]) {
         const cell = document.createElement("td");
         cell.textContent = value;
         row.append(cell);
       }
       rows.append(row);
     }
-    const difference = agent?.last_exit_s != null && baseline?.last_exit_s != null
-      ? baseline.last_exit_s - agent.last_exit_s : null;
     let summary = "";
     if (!signalized) {
-      summary = "圓環採讓車規則，本輪無號誌策略可優化。";
+      summary = "圓環採讓車規則，本輪無號誌策略可比較。";
     } else if (!data.vehicles) {
       summary = "沒有可配對入口與出口的車輛。";
-    } else if (basis !== "observed") {
-      summary = "無法從過線資料重建原號誌，只能比較 SUMO 固定時制。";
-    } else if (recommended) {
-      summary = `RL 方案比影片推估時序早 ${seconds(difference)} 清空，已套用於自動播放。`;
-    } else if (difference != null) {
-      summary = "本輪未找到較快的清空方案，自動播放沿用影片推估時序。";
+    } else if ([agent, baseline].some(result => result?.arrived !== data.vehicles)) {
+      summary = "各方案完成通行的車輛數可能不同，請搭配車數解讀平均停等。";
     } else {
-      summary = "至少一組在模擬時限內未清空，本輪無法確認清空時間改善。";
+      const difference = baseline.mean_wait_s - agent.mean_wait_s;
+      const reference = basis === "observed" ? "影片推估時序" : "SUMO 固定時制";
+      summary = Math.abs(difference) < .005 ? "兩組平均停等相同。"
+        : `Q-learning 比${reference}平均每輛車${difference > 0 ? "少" : "多"}停等 ${Math.abs(difference).toFixed(2)} 秒。`;
     }
     $("scene-comparison-summary").textContent = summary;
-    $("scene-comparison-note").textContent = candidates
-      ? `Q-learning 在相同 SUMO 路網與車流上評估了 ${candidates} 組候選。影片對照號誌由過線時間推估。`
+    $("scene-comparison-note").textContent = episodes
+      ? "平均停等統計已完成通行的車輛。最久連續停等和超過 60 秒比例為入口觀測，涵蓋尚未抵達出口的車輛。"
       : "";
     const showChart = Boolean(agent || baseline);
     $("scene-comparison-chart").hidden = !showChart;
@@ -688,7 +683,7 @@ const videoScene = (() => {
     pause();
     if (simulation) renderControl(Math.floor(position * 2) / 2, true);
     slider.disabled = play.disabled = $("reset").disabled = $("scene-edit").disabled = true;
-    status.textContent = "正在用 SUMO 進行 Q-learning 試跑並驗證清空時間…";
+    status.textContent = "正在用 SUMO 訓練並試跑逐步號誌控制…";
     try {
       const config = sceneConfig();
       const data = await simulate(config);
@@ -714,8 +709,8 @@ const videoScene = (() => {
       position = 0;
       slider.max = data.duration;
       slider.disabled = play.disabled = !data.duration;
-      $("scene-control-note").textContent = data.comparison.recommended ? "自動播放使用已驗證較快的 RL 方案"
-        : data.comparison.signalized ? "自動播放使用對照時序，可手動調整" : "圓環依 SUMO 讓車規則運行";
+      $("scene-control-note").textContent = data.comparison.agent ? "自動播放呈現逐步 Q-learning 決策，可手動調整"
+        : data.comparison.signalized ? "自動播放使用 SUMO 預設時制" : "圓環依 SUMO 讓車規則運行";
       renderComparison(data);
       $("scene-phase").textContent = data.signals.length ? "SUMO 號誌同步" : "圓環讓車";
       status.textContent = data.vehicles ? `納入 ${data.vehicles} 輛，SUMO 完成通行 ${data.arrived} 輛。`
@@ -780,6 +775,7 @@ const videoScene = (() => {
   $("scene-edit").addEventListener("click", () => {
     pause();
     calibration.open = !calibration.open;
+    if (calibration.open) calibration.scrollIntoView({block: "nearest"});
   });
   $("signal").addEventListener("click", () => setMode("signal"));
   $("manual").addEventListener("click", () => {
@@ -805,6 +801,7 @@ const videoScene = (() => {
     const data = await response.json();
     pause();
     path = newPath;
+    resetLog();
     sourceName = typeof filename === "string" ? filename.slice(0, 255) : "";
     building = false;
     simulation = null;
@@ -836,11 +833,6 @@ const videoScene = (() => {
       : "CSV 車流使用通用四向路網。";
     updateCalibration();
     if (arms.length) await generate();
-  }
-
-  if (log.length) {
-    $("log").replaceChildren(...log.slice().reverse().map(entry => makeRow(entry)));
-    $("download-log").disabled = false;
   }
 
   return {open, pause};

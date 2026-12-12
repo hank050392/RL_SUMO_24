@@ -39,13 +39,12 @@
       </div>
     </details>
     <section class="panel mission">
-      <div><h2>交管任務</h2><p>選擇目標，確認 Agent 建議後執行下一步。</p></div>
+      <div><h2>交管任務</h2><p>調整操作台的下一步放行建議。</p></div>
       <div class="mission-controls">
         <select id="goal" aria-label="交管任務">
-          <option value="clearance">最快清空車流</option>
-          <option value="balanced">車流均衡</option>
+          <option value="average">降低平均停等</option>
+          <option value="longest">優先放行久候車輛</option>
           <option value="priority">優先疏散指定入口</option>
-          <option disabled>優先降低行人等待（需行人資料）</option>
         </select>
         <select id="priority-arm" aria-label="優先疏散入口" hidden></select>
       </div>
@@ -73,24 +72,6 @@
           <input type="range" id="scene-time" min="0" max="1" step="0.01" value="0" aria-label="SUMO 模擬時間" disabled>
           <label class="speed-control">速度 <select id="scene-speed"><option value="1">1×</option><option value="2" selected>2×</option><option value="4">4×</option></select></label>
         </div>
-        <details id="scene-calibration" hidden>
-          <summary>校正路口與車道</summary>
-          <p id="scene-calibration-help">先點路口中心，再點各方向較遠的道路中央。圖釘可重新設定。</p>
-          <div class="scene-frame">
-            <img id="scene-background" alt="用來標記道路的影片參考畫面">
-            <canvas id="scene-pins" aria-label="路口中心與各道路入口"></canvas>
-          </div>
-          <div id="scene-lane-settings" class="scene-lane-settings" hidden>
-            <p>依上方圖釘調整進入與離開路口的車道數。</p>
-            <div id="scene-lane-counts"></div>
-          </div>
-          <div class="transport scene-transport">
-            <button id="scene-restart">重標中心與道路</button>
-            <label>配置 <select id="scene-type"><option value="junction">單一路口</option><option value="roundabout">圓環</option></select></label>
-            <label id="scene-radius-label" hidden>圓環半徑 <input id="scene-radius" type="range" min="5" max="24" value="10"></label>
-            <button id="scene-generate" class="primary">生成 SUMO 模擬</button>
-          </div>
-        </details>
       </section>
       <div class="side">
         <section class="panel operator">
@@ -118,10 +99,28 @@
         </section>
         <section class="panel approaches">
           <div class="panel-head"><div><h2>各方向排隊</h2><p>各入口停止中的車輛</p></div></div>
-          <div id="directions"><p>匯入車流後顯示入口。</p></div>
+          <div id="directions" class="empty">匯入車流後顯示入口。</div>
         </section>
       </div>
     </div>
+    <details class="panel" id="scene-calibration" hidden>
+      <summary>校正路口與車道</summary>
+      <p id="scene-calibration-help">先點路口中心，再點各方向較遠的道路中央。圖釘可重新設定。</p>
+      <div class="scene-frame">
+        <img id="scene-background" alt="用來標記道路的影片參考畫面">
+        <canvas id="scene-pins" aria-label="路口中心與各道路入口"></canvas>
+      </div>
+      <div id="scene-lane-settings" class="scene-lane-settings" hidden>
+        <p>依上方圖釘調整進入與離開路口的車道數。</p>
+        <div id="scene-lane-counts"></div>
+      </div>
+      <div class="transport scene-transport">
+        <button id="scene-restart">重標中心與道路</button>
+        <label>配置 <select id="scene-type"><option value="junction">單一路口</option><option value="roundabout">圓環</option></select></label>
+        <label id="scene-radius-label" hidden>圓環半徑 <input id="scene-radius" type="range" min="5" max="24" value="10"></label>
+        <button id="scene-generate" class="primary">生成 SUMO 模擬</button>
+      </div>
+    </details>
     <section class="agent-review">
       <div class="panel">
         <div class="panel-head"><div><h2>方案比較</h2><p>依路況、任務加權與 SUMO 規劃評分。</p></div></div>
@@ -146,12 +145,12 @@
       <div class="clearance-body">
         <div id="scene-comparison-legend" class="clearance-legend">
           <span><i></i>影片推估時序的 SUMO 重播</span>
-          <span id="rl-series" class="current-series"><i></i>RL 最佳試跑</span>
+          <span id="rl-series" class="current-series"><i></i>Q-learning（加久候懲罰）</span>
           <span id="controlled-series" hidden><i></i>操作後模擬</span>
         </div>
         <canvas id="scene-comparison-chart" class="clearance-plot" aria-label="影片路網抵達出口累積車輛數"></canvas>
         <div class="table-scroll"><table>
-          <thead><tr><th>操作方式</th><th>抵達模擬出口</th><th>最後一輛已抵達時間</th><th>完全清空時間</th><th>平均停等／輛</th></tr></thead>
+          <thead><tr><th>操作方式</th><th>抵達模擬出口</th><th>平均停等／輛</th><th>最久連續停等</th><th>連續停等超過 60 秒</th></tr></thead>
           <tbody id="scene-comparison-rows"></tbody>
         </table></div>
         <p id="scene-comparison-summary" role="status"></p>

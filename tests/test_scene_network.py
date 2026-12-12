@@ -47,7 +47,7 @@ class SceneNetworkTest(unittest.TestCase):
                           (20, "ry"), (23, "rr"), (25, "Gr")])
         self.assertEqual(default[1], (15, "yr"))
 
-    def test_multilane_network_and_fixed_time_fallback(self):
+    def test_multilane_network_and_reward_comparison(self):
         try:
             executable("sumo")
             executable("netconvert")
@@ -62,10 +62,14 @@ class SceneNetworkTest(unittest.TestCase):
         comparison = result["comparison"]
         self.assertEqual(comparison["baseline_type"], "fixed")
         self.assertFalse(comparison["recommended"])
-        self.assertEqual(result["arrivals"], comparison["baseline"]["arrivals"])
-        for item in (comparison["agent"], comparison["baseline"]):
+        self.assertEqual(result["arrivals"], comparison["agent"]["arrivals"])
+        self.assertTrue(result["decisions"])
+        for item in (comparison["agent"], comparison["previous_reward"], comparison["baseline"]):
             self.assertEqual(item["arrived"], len(arms))
             self.assertGreater(item["last_exit_s"], 0)
+        for item in (comparison["agent"], comparison["previous_reward"]):
+            self.assertGreaterEqual(item["max_stop_s"], 0)
+            self.assertLessEqual(item["over_60_count"], len(arms))
 
     def test_sumo_runs_a_y_junction_five_arms_and_roundabout(self):
         try:
@@ -88,7 +92,7 @@ class SceneNetworkTest(unittest.TestCase):
                     self.assertEqual(result["signals"], [])
                     self.assertIsNone(result["comparison"]["agent"])
                 else:
-                    self.assertGreater(result["comparison"]["candidates"], 1)
+                    self.assertGreater(result["comparison"]["training_episodes"], 1)
                     self.assertEqual(result["comparison"]["agent"]["arrived"], len(arms))
                     self.assertTrue(all(approach["links"] for approach in result["approaches"]))
                     self.assertTrue(any("y" in state for _, state in result["signals"]))

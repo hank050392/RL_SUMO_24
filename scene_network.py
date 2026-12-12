@@ -3,6 +3,7 @@ from collections import defaultdict
 from bisect import bisect_right
 from math import atan2, cos, hypot, isfinite, pi, sin, tau
 from pathlib import Path
+import json
 import shutil
 import subprocess
 import sys
@@ -10,8 +11,8 @@ from statistics import median
 from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 
-from clearance_rl import learn_schedule
-from signal_planning import (ALL_RED, MIN_GREEN, YELLOW, agent_schedules, compatible_phases,
+from adaptive_rl import TRAINING_EPISODES
+from signal_planning import (ALL_RED, MIN_GREEN, YELLOW, compatible_phases,
                              install_program, video_schedule)
 
 
@@ -244,16 +245,8 @@ def csv_scene(traffic):
 def control_timeline(default, phases, commands, stop):
     """Keep the executed TLS history and edit only future phases."""
     timeline = default[:]
-    previous = -1
-    for command in commands:
-        if not isinstance(command, list) or len(command) != 2:
-            raise ValueError("指揮操作格式錯誤。")
-        now, target = command
-        if (type(now) not in (int, float) or not isfinite(now)
-                or not previous < now < stop or now * 2 % 1 != 0
-                or type(target) is not int or not 0 <= target < len(phases)):
-            raise ValueError("指揮時間或放行方案無效。")
-        previous = now
+    validate_commands(commands, len(phases), stop)
+    for now, target in commands:
         index = bisect_right(timeline, now, key=lambda interval: interval[0]) - 1
         started, active = timeline[index]
         desired = phases[target][1]
@@ -290,19 +283,17 @@ def read_signals(directory):
     return signals
 
 
-def write_control_network(original, output, timeline, stop):
-    network = ET.parse(original)
-    logic = network.getroot().find("tlLogic[@id='center']")
-    for phase in logic.findall("phase"):
-        logic.remove(phase)
-    for (start, state), (end, _) in zip(timeline, timeline[1:] + [(stop + 2, "")]):
-        if start < stop:
-            ET.SubElement(logic, "phase", duration=str(min(end, stop + 2) - start), state=state)
-    network.write(output, encoding="utf-8")
-
-
-def displayed_metrics(result):
-    return {key: value for key, value in result.items() if key != "delayed_moves"} if result else None
+def validate_commands(commands, phase_count, stop):
+    previous = -1
+    for command in commands:
+        if not isinstance(command, list) or len(command) != 2:
+            raise ValueError("指揮操作格式錯誤。")
+        now, target = command
+        if (type(now) not in (int, float) or not isfinite(now)
+                or not previous < now < stop or now * 2 % 1 != 0
+                or type(target) is not int or not 0 <= target < phase_count):
+            raise ValueError("指揮時間或放行方案無效。")
+        previous = now
 
 
 def simulate_scene(scene, config):
@@ -410,91 +401,105 @@ def simulate_scene(scene, config):
                 if signalized:
                     args.extend(["-a", "additional.xml"])
             run_sumo_command(args, directory)
+
+            return read_metrics()
+
+        def read_metrics():
             trips = list(ET.parse(directory / "trips.xml").getroot())
             arrivals = sorted(float(trip.get("arrival")) for trip in trips)
             count = len(arrivals)
-            delayed = sorted(trips, key=lambda trip: float(trip.get("arrival")), reverse=True)
-            delayed_moves = [demand[int(trip.get("id"))][:3] for trip in delayed[:8]
-                             if float(trip.get("waitingTime")) >= MIN_GREEN]
-            return {"arrived": count, "delayed_moves": delayed_moves, "last_exit_s": arrivals[-1] if count and count == len(demand) else None,
+            return {"arrived": count, "last_exit_s": arrivals[-1] if count and count == len(demand) else None,
                     "last_arrival_s": arrivals[-1] if count else None,
                     "mean_wait_s": round(sum(float(trip.get("waitingTime")) for trip in trips) / count, 2)
                     if count else None, "arrivals": arrivals}
 
-        playback = original
-        baseline = None
-        baseline_type = None
+        baseline = baseline_type = agent_result = prior_reward = None
+        decisions = []
+        plan_signals = []
         recommended = False
-        agent_result = None
-        count = 0
-        if signalized:
-            additional = ET.Element("additional")
-            ET.SubElement(additional, "timedEvent", type="SaveTLSStates", source="center", dest="signals.xml")
-            ET.ElementTree(additional).write(directory / "additional.xml", encoding="utf-8")
         if signalized and demand and phases:
-            # Geometry and demand stay fixed for this imported scene. Manual actions reuse
-            # the result of the offline training instead of rerunning it on every click.
+            validate_commands(commands, len(phases), stop)
             cache_key = (tuple(arms), tuple(map(tuple, lane_counts)), cx, cy, radius)
-            cache = scene.setdefault("rl_cache", {})
-            cached = cache.get(cache_key)
-            baseline_net = directory / "video-replay.net.xml"
-            if cached is None:
+            cache = scene.setdefault("adaptive_rl", {})
+            saved = cache.get(cache_key)
+            settings = {
+                "sumo": executable("sumo"), "stop": stop, "demand": demand,
+                "ingresses": [f"in{i}" for i in range(len(arms))],
+                "phases": [(sorted(moves), state) for moves, state in phases],
+                "weights": saved["weights"] if saved else None, "commands": [],
+                "penalize_long_wait": True,
+            }
+
+            def adaptive_run():
+                (directory / "adaptive-input.json").write_text(json.dumps(settings), encoding="utf-8")
+                script = Path(__file__).resolve().with_name("adaptive_rl.py")
+                run_sumo_command([sys.executable, str(script)], directory)
+                return json.loads((directory / "adaptive-output.json").read_text(encoding="utf-8"))
+
+            if saved is None:
                 baseline_program = video_schedule(phases, demand, scene.get("duration", demand[-1][0]), stop)
                 if baseline_program:
+                    baseline_net = directory / "video-replay.net.xml"
                     install_program(original, baseline_net, baseline_program)
                     baseline = trial(baseline_net)
                     baseline_type = "observed"
                 else:
                     baseline = trial(original)
                     baseline_type = "fixed"
-
-                initial = [(tuple(baseline_program), baseline)] if baseline_program else []
-                seeds = ([baseline_program] if baseline_program else []) + agent_schedules(phases, demand)
-                trial_net = directory / "training.net.xml"
-
-                def evaluate(schedule):
-                    install_program(original, trial_net, schedule)
-                    return trial(trial_net)
-
-                budget = min(64, max(14, len(demand) // 2))
-                policy, agent_result, count = learn_schedule(phases, demand, seeds, evaluate, stop,
-                                                             budget=budget, initial_results=initial)
+                settings["penalize_long_wait"] = False
+                reference_reward = adaptive_run()
+                prior_reward = {**read_metrics(), **reference_reward["waiting"]}
+                settings["penalize_long_wait"] = True
+                evaluation = adaptive_run()
+                agent_result = {**read_metrics(), **evaluation["waiting"]}
+                saved = {"baseline": baseline, "basis": baseline_type, "agent": agent_result,
+                         "previous_reward": prior_reward,
+                         "weights": evaluation["weights"], "signals": evaluation["signals"]}
                 if len(cache) >= 4:
                     cache.pop(next(iter(cache)))
-                cache[cache_key] = baseline_program, baseline_type, baseline, policy, agent_result, count
-            else:
-                baseline_program, baseline_type, baseline, policy, agent_result, count = cached
+                cache[cache_key] = saved
+            elif not commands:
+                evaluation = adaptive_run()
 
-            clearance = agent_result["last_exit_s"]
-            reference = baseline["last_exit_s"]
+            baseline, baseline_type, agent_result = saved["baseline"], saved["basis"], saved["agent"]
+            prior_reward = saved["previous_reward"]
+            plan_signals = saved["signals"]
+            if commands:
+                settings.update(weights=saved["weights"], commands=commands)
+                evaluation = adaptive_run()
+            run = {**read_metrics(), **evaluation["waiting"]}
+            signals, decisions = evaluation["signals"], evaluation["decisions"]
+            clearance, reference = agent_result["last_exit_s"], baseline["last_exit_s"]
             recommended = (baseline_type == "observed" and clearance is not None
                            and reference is not None and clearance < reference)
-            if recommended:
-                playback = directory / "verified-rl.net.xml"
-                install_program(original, playback, policy)
-            elif baseline_program:
-                playback = baseline_net
-                install_program(original, playback, baseline_program)
-        run = trial(playback, trace=True)
-        plan_signals = read_signals(directory) if signalized else []
-        signals = plan_signals
-        if commands:
-            timeline = control_timeline(plan_signals, phases, commands, stop)
-            controlled = directory / "controlled.net.xml"
-            write_control_network(original, controlled, timeline, stop)
-            run = trial(controlled, trace=True)
-            signals = read_signals(directory)
+        else:
+            if signalized:
+                additional = ET.Element("additional")
+                ET.SubElement(additional, "timedEvent", type="SaveTLSStates", source="center", dest="signals.xml")
+                ET.ElementTree(additional).write(directory / "additional.xml", encoding="utf-8")
+            run = trial(original, trace=True)
+            signals = plan_signals = read_signals(directory) if signalized else []
 
         frames = []
+        stopped_since = {}
         for step in ET.parse(directory / "positions.xml").getroot():
+            time = float(step.get("time"))
             positions = []
+            stopped_now = {}
             for vehicle in step:
                 lane = vehicle.get("lane", "")
                 approach = int(lane.split("_")[0][2:]) + 1 if lane.startswith("in") else 0
                 speed = float(vehicle.get("speed"))
-                positions.append([int(vehicle.get("id")), float(vehicle.get("x")), float(vehicle.get("y")),
-                                  float(vehicle.get("angle")), approach, speed])
-            frames.append([float(step.get("time")), positions])
+                vehicle_id = int(vehicle.get("id"))
+                wait = 0
+                if approach and speed < .1:
+                    started = stopped_since.get(vehicle_id, time)
+                    stopped_now[vehicle_id] = started
+                    wait = time - started
+                positions.append([vehicle_id, float(vehicle.get("x")), float(vehicle.get("y")),
+                                  float(vehicle.get("angle")), approach, speed, wait])
+            stopped_since = stopped_now
+            frames.append([time, positions])
         arrived = run["arrived"]
         if demand and arrived == len(demand):
             while len(frames) > 1 and not frames[-2][1] and frames[-1][0] > demand[-1][0]:
@@ -509,7 +514,8 @@ def simulate_scene(scene, config):
             "demand": [[time, a + 1, b + 1] for time, a, b, _ in demand],
             "minimum_green_s": MIN_GREEN, "duration": duration,
             "vehicles": len(demand), "arrived": arrived, "arrivals": run["arrivals"],
-            "comparison": {"agent": displayed_metrics(agent_result), "baseline": displayed_metrics(baseline),
+            "decisions": [item for item in decisions if item[0] <= duration],
+            "comparison": {"agent": agent_result, "baseline": baseline, "previous_reward": prior_reward,
                            "recommended": recommended,
-                           "controlled": displayed_metrics(run) if commands else None, "baseline_type": baseline_type,
-                           "candidates": count, "signalized": signalized}}
+                           "controlled": run if commands else None, "baseline_type": baseline_type,
+                           "training_episodes": TRAINING_EPISODES if agent_result is not None else 0, "signalized": signalized}}
