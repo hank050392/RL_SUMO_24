@@ -23,6 +23,10 @@ python app.py --open
 - [英文專題簡報（PowerPoint）](docs/Adaptive_Traffic_Signal_Control.pptx)
 - [Traffic 與 FLUID Xuancheng 示範影片](https://github.com/hank050392/RL_SUMO_24/releases/tag/v35-demo-videos)
 
+## 洲際棒球場場景
+
+在首頁按「洲際棒球場場景」或開啟 `http://127.0.0.1:8765/c04`。可直接選擇模擬散場、球賽日傍晚或球賽日上午。原場景使用崇德路每方向三條車道、崇德十九路每方向兩條車道、行穿線和模擬行人。這個入口沿用原場景的交管策略及實驗結果。通用路口的 MP4／CSV 表格型 Q-learning 比較在首頁。
+
 ## 匯入路口車流
 
 ### 由影片生成 SUMO 路網（MP4 預設）

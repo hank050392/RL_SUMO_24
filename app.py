@@ -411,6 +411,9 @@ class Handler(BaseHTTPRequestHandler):
         files = {"/": ("web/index.html", "text/html"), "/style.css": ("web/style.css", "text/css"),
                  "/ui.js": ("web/ui.js", "application/javascript"),
                  "/scene.js": ("web/scene.js", "application/javascript"),
+                 "/c04": ("web/c04/index.html", "text/html"),
+                 "/c04/style.css": ("web/c04/style.css", "text/css"),
+                 "/c04/ui.js": ("web/c04/ui.js", "application/javascript"),
                  "/api/results": ("results/summary.json", "application/json"),
                  "/api/agent-results": ("results/agent_summary.json", "application/json"),
                  "/api/traces": ("results/traces.json", "application/json")}
