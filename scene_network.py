@@ -410,8 +410,14 @@ def simulate_scene(scene, config):
             edges.append(f"out{destination}")
             ET.SubElement(vehicle, "route", edges=" ".join(edges))
         if people:
+            sidewalk_lengths = [
+                float(network.find(f"edge[@id='in{i}']/lane[@allow='pedestrian']").get("length"))
+                for i in range(len(arms))
+            ]
             for index, (depart, origin, destination) in enumerate(people):
-                person = ET.SubElement(routes, "person", id=f"p{index}", depart=f"{depart:.3f}", departPos="-8")
+                start = max(0, sidewalk_lengths[origin] - 8)
+                person = ET.SubElement(routes, "person", id=f"p{index}", depart=f"{depart:.3f}",
+                                       departPos=f"{start:.3f}")
                 ET.SubElement(person, "walk", {"from": f"in{origin}", "to": f"out{destination}",
                                                "arrivalPos": "8"})
             routes[:] = sorted(routes, key=lambda element: float(element.get("depart")))
