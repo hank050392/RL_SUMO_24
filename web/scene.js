@@ -62,6 +62,7 @@ const videoScene = (() => {
   }
 
   function phaseLabel(phase, index) {
+    if (phase.pedestrian) return `方案 ${index + 1}｜行人專用`;
     const incoming = [...new Set(phase.movements.map(([from]) => from))];
     return `方案 ${index + 1}｜入口 ${incoming.join("、")}`;
   }
@@ -69,6 +70,7 @@ const videoScene = (() => {
   function observe(time) {
     const frame = simulation.frames[Math.min(simulation.frames.length - 1, Math.floor(time * 2))];
     const vehicles = frame?.[1] ?? [];
+    const pedestrians = frame?.[2] ?? [];
     const queues = new Map(simulation.approaches.map(arm => [arm.number, 0]));
     const traffic = new Map();
     const longestWait = new Map();
@@ -91,7 +93,8 @@ const videoScene = (() => {
     const locked = !green || time - active[0] < simulation.minimum_green_s;
     const candidates = simulation.phases.map((phase, index) => {
       const current = green && phase.state === active[1];
-      const road = phase.movements.reduce((sum, [a, b]) => sum + weight(a, b), 0);
+      const road = phase.pedestrian ? pedestrians.filter(([, , speed]) => speed < .1).length
+        : phase.movements.reduce((sum, [a, b]) => sum + weight(a, b), 0);
       let bonus = 0;
       if (goal.value === "priority") {
         bonus = 2 * phase.movements.reduce((sum, [a, b]) => sum + (a === priority ? weight(a, b) : 0), 0);
@@ -104,7 +107,7 @@ const videoScene = (() => {
     });
     const best = candidates.filter(candidate => candidate.allowed)
       .sort((a, b) => b.total - a.total || Number(b.current) - Number(a.current))[0];
-    return {queues, candidates, best, current: candidates.find(candidate => candidate.current),
+    return {queues, candidates, pedestrians: pedestrians.length, best, current: candidates.find(candidate => candidate.current),
       total: [...queues.values()].reduce((sum, count) => sum + count, 0),
       greenRemaining: green ? Math.max(0, simulation.minimum_green_s - (time - active[0])) : 0,
       arrived: simulation.arrivals.filter(at => at <= time).length};
@@ -121,6 +124,7 @@ const videoScene = (() => {
     const highest = Math.max(0, ...queues.values());
     $("scene-priority-queue").textContent = `${goal.value === "priority" ? queues.get(priority) ?? 0 : highest} 輛`;
     $("scene-arrived").textContent = `${arrived} 輛`;
+    $("scene-pedestrians").textContent = simulation.pedestrians ? `${review.pedestrians} 人` : "—";
 
     const directions = $("directions");
     directions.classList.toggle("empty", !queues.size);
@@ -444,8 +448,9 @@ const videoScene = (() => {
       context.fillText(label, labelX, labelY);
     }
     const phase = $("scene-phase");
-    phase.textContent = !colors ? "圓環讓車" : greenApproaches.length ? "放行中" : yellow ? "黃燈過渡" : "全紅／清空";
-    phase.classList.toggle("transit", yellow || Boolean(colors && !greenApproaches.length));
+    const walking = simulation.pedestrian_links?.some(i => /[Gg]/.test(colors?.[i] ?? ""));
+    phase.textContent = walking ? "行人放行" : !colors ? "圓環讓車" : greenApproaches.length ? "放行中" : yellow ? "黃燈過渡" : "全紅／清空";
+    phase.classList.toggle("transit", yellow || Boolean(colors && !greenApproaches.length && !walking));
     renderControl(Math.floor(position * 2) / 2, force === true);
     const frameIndex = Math.min(frames.length - 1, Math.floor(position * 2));
     const frame = frames[frameIndex];
@@ -475,6 +480,13 @@ const videoScene = (() => {
         }
         context.restore();
       }
+      for (const [x, y, speed] of frame[2] ?? []) {
+        context.fillStyle = speed < .1 ? "#ffcd7c" : "#67e3b5";
+        context.beginPath();
+        const [px, py] = point(x, y);
+        context.arc(px, py, Math.max(2.5, .48 * scale), 0, Math.PI * 2);
+        context.fill();
+      }
     }
     const seconds = Math.floor(position);
     $("scene-clock").textContent = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
@@ -491,6 +503,7 @@ const videoScene = (() => {
     if (!state) return simulation.comparison.signalized ? "等待時相" : "圓環讓車";
     const green = simulation.approaches.filter(approach => approach.links.some(index => /[Gg]/.test(state[index])));
     if (green.length) return `入口 ${green.map(approach => approach.number).join("、")} 放行`;
+    if (simulation.pedestrian_links?.some(i => /[Gg]/.test(state[i] ?? ""))) return "行人放行";
     return /y/i.test(state) ? "黃燈過渡" : "全紅清空";
   }
 
@@ -695,6 +708,7 @@ const videoScene = (() => {
         bottom: Math.min(bounds.bottom, y), top: Math.max(bounds.top, y)
       }), {left: Infinity, right: -Infinity, bottom: Infinity, top: -Infinity});
       simulation = data;
+      $("scene-pedestrians-label").textContent = data.pedestrians ? "模擬中行人" : "行人等候";
       $("map-empty").hidden = true;
       clearControls();
       for (const arm of [...data.approaches].sort((a, b) => a.number - b.number)) {
@@ -713,7 +727,7 @@ const videoScene = (() => {
         : data.comparison.signalized ? "自動播放使用 SUMO 預設時制" : "圓環依 SUMO 讓車規則運行";
       renderComparison(data);
       $("scene-phase").textContent = data.signals.length ? "SUMO 號誌同步" : "圓環讓車";
-      status.textContent = data.vehicles ? `納入 ${data.vehicles} 輛，SUMO 完成通行 ${data.arrived} 輛。`
+      status.textContent = data.vehicles ? `納入 ${data.vehicles} 輛${data.pedestrians ? `、${data.pedestrians} 名行人` : ""}，SUMO 完成通行 ${data.arrived} 輛。`
         : "SUMO 路網已生成。沒有同時對應到入口與出口的完整軌跡。";
     } catch (error) {
       if (source !== path) return;
@@ -797,7 +811,7 @@ const videoScene = (() => {
   async function open(id, filename) {
     const newPath = `/api/video/scene/${encodeURIComponent(id)}`;
     const response = await fetch(newPath);
-    if (!response.ok) throw Error("無法取得影片道路資料。");
+    if (!response.ok) throw Error("無法取得路口資料。");
     const data = await response.json();
     pause();
     path = newPath;
@@ -805,6 +819,8 @@ const videoScene = (() => {
     sourceName = typeof filename === "string" ? filename.slice(0, 255) : "";
     building = false;
     simulation = null;
+    $("scene-pedestrians-label").textContent = "行人等候";
+    $("scene-pedestrians").textContent = "—";
     clearControls();
     arms = data.arms;
     laneCounts = data.lane_counts ?? arms.map(() => [1, 1]);
@@ -830,7 +846,7 @@ const videoScene = (() => {
     $("scene-control-note").textContent = "選好道路後生成 SUMO 路網";
     prepare(canvas);
     status.textContent = hasBackground ? "請確認入口位置，圓環可在校正區選擇並設定半徑。"
-      : "CSV 車流使用通用四向路網。";
+      : data.source === "json" ? "依 JSON 的道路、行穿線與到達資料生成場景。" : "CSV 車流使用通用四向路網。";
     updateCalibration();
     if (arms.length) await generate();
   }

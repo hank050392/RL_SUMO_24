@@ -18,7 +18,8 @@ from traffic_agent import DEFAULT_GOAL, GOALS, TrafficAgent
 from simulation import DECISION, DEFAULT_PEDESTRIAN_PRIORITY_S, Junction, PERIODS
 from traffic_csv import TRACK_HEADER, load_traffic_csv
 from video_import import ARMS, VideoImport, infer_missing_arm
-from scene_network import csv_scene, simulate_scene, suggest_arms, suggest_lane_counts
+from scene_network import CSV_ARMS, csv_scene, simulate_scene, suggest_arms, suggest_lane_counts
+from scene_json import read_scene_json
 
 ROOT = Path(__file__).resolve().parent
 PHASE_LABELS = ("崇德路南北向", "崇德十九路東西向", "行人專用")
@@ -360,11 +361,13 @@ class Handler(BaseHTTPRequestHandler):
             elif result and len(parts) == 1:
                 scene = result[0]
                 center = [.5, .5]
+                preset = scene.get("json_layout")
                 csv = "csv_demand" in scene
-                arms = scene["arms"] if csv else suggest_arms(scene, center)
-                lanes = [[1, 1] for _ in arms] if csv else suggest_lane_counts(scene, center, arms)
+                arms = scene["arms"] if csv or preset else suggest_arms(scene, center)
+                lanes = (preset["lanes"] if preset else [[1, 1] for _ in arms] if csv
+                         else suggest_lane_counts(scene, center, arms))
                 self.json({"aspect": scene["aspect"], "has_background": result[1] is not None,
-                           "arms": arms, "lane_counts": lanes})
+                           "arms": arms, "lane_counts": lanes, "source": "json" if preset else None})
             else:
                 self.json({"error": "找不到影片重建資料。"}, 404)
             return
@@ -451,6 +454,22 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(config, dict):
                     raise ValueError("路網設定格式錯誤。")
                 self.json(simulate_scene(result[0], config))
+            except (ValueError, OSError) as error:
+                self.json({"error": str(error)}, 400)
+            return
+        if self.path == "/api/traffic-json":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 1 <= length <= 2 * 1024 * 1024:
+                    raise ValueError("請選擇 2 MB 以內的 JSON。")
+                payload = self.rfile.read(length)
+                if len(payload) != length:
+                    raise ValueError("JSON 上傳不完整，請重新選取。")
+                layout = read_scene_json(payload)
+                scene_id = self.console.video_import.register_scene({
+                    "aspect": 1, "arms": CSV_ARMS, "json_layout": layout,
+                })
+                self.json({"status": "ready", "scene_id": scene_id})
             except (ValueError, OSError) as error:
                 self.json({"error": str(error)}, 400)
             return

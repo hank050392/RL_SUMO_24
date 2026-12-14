@@ -11,7 +11,7 @@ from statistics import median
 from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 
-from adaptive_rl import TRAINING_EPISODES
+from adaptive_rl import PEDESTRIAN_MOVEMENT, TRAINING_EPISODES
 from signal_planning import (ALL_RED, MIN_GREEN, YELLOW, compatible_phases,
                              install_program, video_schedule)
 
@@ -183,7 +183,7 @@ def run_sumo_command(args, directory):
         raise ValueError(f"SUMO 無法使用這組道路設定。請檢查中心點與各入口位置。{message}") from error
 
 
-def write_network(directory, center, arms, radius, lane_counts):
+def write_network(directory, center, arms, radius, lane_counts, crosswalks=None):
     nodes, edges, connections = ET.Element("nodes"), ET.Element("edges"), ET.Element("connections")
     cx, cy = center
 
@@ -205,8 +205,9 @@ def write_network(directory, center, arms, radius, lane_counts):
         inbound, outbound = lane_counts[i]
         edge(f"in{i}", outer, inner, sidewalkWidth="1.8", numLanes=str(inbound))
         edge(f"out{i}", inner, outer, sidewalkWidth="1.8", numLanes=str(outbound))
-        ET.SubElement(connections, "crossing", node=inner, edges=f"in{i} out{i}",
-                      priority="false" if radius else "true", width="3.2")
+        if crosswalks is None or i in crosswalks:
+            ET.SubElement(connections, "crossing", node=inner, edges=f"in{i} out{i}",
+                          priority="false" if radius else "true", width="3.2")
     if radius:
         for i, (start, _, _) in enumerate(arms):
             after = (i + 1) % len(arms)
@@ -300,7 +301,11 @@ def simulate_scene(scene, config):
     commands = config.get("commands", [])
     if not isinstance(commands, list) or len(commands) > 256:
         raise ValueError("本輪最多可調整 256 次時相。")
-    if "csv_demand" in scene:
+    layout = scene.get("json_layout")
+    people = layout["pedestrians"] if layout else []
+    if layout:
+        config = {"center": [.5, .5], "arms": scene["arms"], "lane_counts": layout["lanes"]}
+    elif "csv_demand" in scene:
         config = {"center": [.5, .5], "arms": scene["arms"]}
 
     def valid(point):
@@ -336,10 +341,18 @@ def simulate_scene(scene, config):
         raise ValueError("請把入口標記移到離中心或圓環較遠的路段。")
     if any((arms[(i + 1) % len(arms)][0] - angle) % tau < .18 for i, (angle, _, _) in enumerate(arms)):
         raise ValueError("兩個入口方向過近，請在不同道路上標記。")
-    demand = scene["csv_demand"] if "csv_demand" in scene else route_demand(scene, (cx, cy), arms, radius)
+    if layout:
+        demand = layout["vehicles"]
+    elif "csv_demand" in scene:
+        demand = scene["csv_demand"]
+    else:
+        demand = route_demand(scene, (cx, cy), arms, radius)
     with TemporaryDirectory() as path:
         directory = Path(path)
-        write_network(directory, (cx, cy), arms, radius, lane_counts)
+        if layout:
+            write_network(directory, (cx, cy), arms, radius, lane_counts, layout["crosswalks"])
+        else:
+            write_network(directory, (cx, cy), arms, radius, lane_counts)
         network = ET.parse(directory / "generated.net.xml").getroot()
         def shape(element):
             return [[float(v) for v in point.split(",")] for point in element.get("shape").split()]
@@ -374,6 +387,17 @@ def simulate_scene(scene, config):
                                          if link.get("from") == edge.get("id") and link.get("tl") == "center"]})
         signalized = network.find("tlLogic[@id='center']") is not None
         phases = compatible_phases(network.find("tlLogic[@id='center']"), links) if signalized else []
+        crossing_edges = {edge.get("id") for edge in network_edges if edge.get("function") == "crossing"}
+        pedestrian_links = sorted({int(link.get("linkIndex")) for link in links
+                                   if link.get("to") in crossing_edges and link.get("tl") == "center"})
+        if people:
+            if not phases or not pedestrian_links:
+                raise ValueError("SUMO 未生成可用的行人號誌。")
+            length = len(phases[0][1])
+            phases = [(moves, "".join("r" if i in pedestrian_links else c
+                                      for i, c in enumerate(state))) for moves, state in phases]
+            phases.append((frozenset({PEDESTRIAN_MOVEMENT}), "".join(
+                "G" if i in pedestrian_links else "r" for i in range(length))))
         if commands and not phases:
             raise ValueError("這個路網沒有可調整的號誌時相。")
         routes = ET.Element("routes")
@@ -385,9 +409,16 @@ def simulate_scene(scene, config):
                     edges.append(f"ring{(origin + offset) % len(arms)}")
             edges.append(f"out{destination}")
             ET.SubElement(vehicle, "route", edges=" ".join(edges))
+        if people:
+            for index, (depart, origin, destination) in enumerate(people):
+                person = ET.SubElement(routes, "person", id=f"p{index}", depart=f"{depart:.3f}", departPos="-8")
+                ET.SubElement(person, "walk", {"from": f"in{origin}", "to": f"out{destination}",
+                                               "arrivalPos": "8"})
+            routes[:] = sorted(routes, key=lambda element: float(element.get("depart")))
         ET.ElementTree(routes).write(directory / "routes.xml", encoding="utf-8")
 
-        stop = round(demand[-1][0] + 240) if demand else 75
+        last_depart = max(demand[-1][0] if demand else 0, people[-1][0] if people else 0)
+        stop = round(last_depart + 240) if demand else 75
         original = directory / "generated.net.xml"
 
         def trial(net, trace=False):
@@ -405,7 +436,7 @@ def simulate_scene(scene, config):
             return read_metrics()
 
         def read_metrics():
-            trips = list(ET.parse(directory / "trips.xml").getroot())
+            trips = ET.parse(directory / "trips.xml").getroot().findall("tripinfo")
             arrivals = sorted(float(trip.get("arrival")) for trip in trips)
             count = len(arrivals)
             return {"arrived": count, "last_exit_s": arrivals[-1] if count and count == len(demand) else None,
@@ -427,7 +458,9 @@ def simulate_scene(scene, config):
                 "ingresses": [f"in{i}" for i in range(len(arms))],
                 "phases": [(sorted(moves), state) for moves, state in phases],
                 "weights": saved["weights"] if saved else None, "commands": [],
-                "penalize_long_wait": True,
+                "penalize_long_wait": True, "last_depart": last_depart,
+                "pedestrian_links": pedestrian_links if people else [],
+                "crossing_edges": sorted(crossing_edges) if people else [],
             }
 
             def adaptive_run():
@@ -486,7 +519,9 @@ def simulate_scene(scene, config):
             time = float(step.get("time"))
             positions = []
             stopped_now = {}
-            for vehicle in step:
+            walkers = [[float(person.get("x")), float(person.get("y")), float(person.get("speed"))]
+                       for person in step.findall("person")]
+            for vehicle in step.findall("vehicle"):
                 lane = vehicle.get("lane", "")
                 approach = int(lane.split("_")[0][2:]) + 1 if lane.startswith("in") else 0
                 speed = float(vehicle.get("speed"))
@@ -499,17 +534,20 @@ def simulate_scene(scene, config):
                 positions.append([vehicle_id, float(vehicle.get("x")), float(vehicle.get("y")),
                                   float(vehicle.get("angle")), approach, speed, wait])
             stopped_since = stopped_now
-            frames.append([time, positions])
+            frames.append([time, positions, walkers] if people else [time, positions])
         arrived = run["arrived"]
         if demand and arrived == len(demand):
-            while len(frames) > 1 and not frames[-2][1] and frames[-1][0] > demand[-1][0]:
+            while (len(frames) > 1 and not any(frames[-2][1:])
+                   and frames[-1][0] > last_depart):
                 frames.pop()
         duration = frames[-1][0] if frames else 0
     return {"lanes": lanes, "junctions": junctions, "frames": frames, "crossings": crossings,
             "approaches": approaches, "centerlines": centerlines, "lane_dividers": lane_dividers,
             "lane_counts": lane_counts, "signals": [item for item in signals if item[0] <= duration],
             "agent_signals": [item for item in plan_signals if item[0] <= duration],
-            "phases": [{"state": state, "movements": [[a + 1, b + 1] for a, b in sorted(movements)]}
+            "pedestrians": len(people), "pedestrian_links": pedestrian_links if people else [],
+            "phases": [{"state": state, "pedestrian": PEDESTRIAN_MOVEMENT in movements,
+                        "movements": [[a + 1, b + 1] for a, b in sorted(movements) if a >= 0]}
                        for movements, state in phases],
             "demand": [[time, a + 1, b + 1] for time, a, b, _ in demand],
             "minimum_green_s": MIN_GREEN, "duration": duration,
