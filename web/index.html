@@ -30,7 +30,7 @@
       <summary>匯入路口車流</summary>
       <div class="import-content">
         <label for="import-format">匯入格式</label>
-        <select id="import-format"><option value="video">MP4 影片</option><option value="csv">CSV 車流資料</option></select>
+        <select id="import-format"><option value="video">MP4 影片</option><option value="csv">CSV 車流資料</option><option value="json">JSON 路口場景</option></select>
         <label id="import-file-label" for="video-file">選擇固定視角的路口 MP4 影片</label>
         <input id="video-file" type="file" accept="video/mp4,.mp4">
         <button id="video-analyze" class="primary" disabled>分析影片並生成路網</button>
@@ -52,7 +52,7 @@
     <div class="stats">
       <article><span>路口排隊</span><strong id="scene-queue">—</strong></article>
       <article><span id="priority-label">最高入口排隊</span><strong id="scene-priority-queue">—</strong></article>
-      <article><span>行人等候</span><strong title="匯入車流目前沒有行人資料">—</strong></article>
+      <article><span id="scene-pedestrians-label">行人等候</span><strong id="scene-pedestrians">—</strong></article>
       <article><span>已完成通行</span><strong id="scene-arrived">—</strong></article>
     </div>
     <div class="work">
@@ -139,8 +139,8 @@
       </div>
     </section>
     <section class="panel clearance-comparison" id="scene-comparison" hidden>
-      <div class="panel-head"><div><h2>影片路網通行比較</h2>
-        <p>同一張 SUMO 路網、同一批車輛、相同到車時間與行駛路線</p>
+      <div class="panel-head"><div><h2 id="scene-comparison-title">路網通行比較</h2>
+        <p id="scene-comparison-description">同一張 SUMO 路網、同一批車輛、相同到車時間與行駛路線</p>
       </div></div>
       <div class="clearance-body">
         <div id="scene-comparison-legend" class="clearance-legend">
@@ -150,7 +150,7 @@
         </div>
         <canvas id="scene-comparison-chart" class="clearance-plot" aria-label="影片路網抵達出口累積車輛數"></canvas>
         <div class="table-scroll"><table>
-          <thead><tr><th>操作方式</th><th>抵達模擬出口</th><th>平均停等／輛</th><th>最久連續停等</th><th>連續停等超過 60 秒</th></tr></thead>
+          <thead><tr><th>操作方式</th><th>抵達模擬出口</th><th>平均停等／輛</th><th>最久連續停等</th><th>連續停等超過 60 秒</th><th id="pedestrians-arrived-header" hidden>行人完成通行</th><th id="pedestrian-wait-header" hidden>平均停等／行人</th></tr></thead>
           <tbody id="scene-comparison-rows"></tbody>
         </table></div>
         <p id="scene-comparison-summary" role="status"></p>

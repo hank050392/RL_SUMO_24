@@ -13,6 +13,7 @@ MAX_GREEN_WITH_DEMAND = 45
 STARVATION_LIMIT = 60
 LONG_WAIT_START = 30
 LONG_WAIT_WEIGHT = 2
+PEDESTRIAN_WEIGHT = 1.5
 
 
 def observe(sumo, ingresses, demand):
@@ -57,6 +58,10 @@ def episode(sumo, settings, q, seed, rng, epsilon, trace=False):
     colors = [state for _, state in settings["phases"]]
     demand = settings["demand"]
     ingresses = settings["ingresses"]
+    pedestrian_links = set(settings.get("pedestrian_links", []))
+    crossings = set(settings.get("crossing_edges", []))
+    pedestrian_crosswalks = settings.get("pedestrian_crosswalks", [])
+    last_depart = settings.get("last_depart", demand[-1][0])
     commands = iter(settings["commands"] if trace else [])
     command = next(commands, None)
     args = [settings["sumo"], "-n", "generated.net.xml", "-r", "routes.xml", "--seed", str(seed),
@@ -87,13 +92,27 @@ def episode(sumo, settings, q, seed, rng, epsilon, trace=False):
 
         while (now := sumo.simulation.getTime()) < settings["stop"]:
             counts, waiting, stops = observe(sumo, ingresses, demand)
+            pedestrian_waits = []
+            occupied = False
+            if crossings:
+                for person in sumo.person.getIDList():
+                    edge = sumo.person.getRoadID(person)
+                    occupied |= edge in crossings
+                    if edge.startswith(":center_w"):
+                        wait = sumo.person.getWaitingTime(person)
+                        movement = (-1, pedestrian_crosswalks[int(person[1:])])
+                        counts[movement] = counts.get(movement, 0) + (
+                            PEDESTRIAN_WEIGHT if wait > 0 else .25)
+                        if wait > 0:
+                            pedestrian_waits.append(wait)
+                            waiting[movement] = max(waiting.get(movement, 0), wait)
             if trace:
                 for vehicle, wait in stops.items():
                     peak_stops[vehicle] = max(peak_stops.get(vehicle, 0), wait)
             if transition == "yellow" and now >= due:
                 signal(now, "r" * len(colors[active]))
                 transition, due = "red", now + ALL_RED
-            elif transition == "red" and now >= due:
+            elif transition == "red" and now >= due and not occupied:
                 active, green_at = target, now
                 transition, due = None, now + MIN_GREEN
                 signal(now, colors[active])
@@ -121,13 +140,15 @@ def episode(sumo, settings, q, seed, rng, epsilon, trace=False):
                 if target == active:
                     due = now + DECISION_INTERVAL
                 else:
-                    signal(now, "".join("y" if color in "Gg" else "r" for color in colors[active]))
+                    signal(now, "".join("y" if color in "Gg" and i not in pedestrian_links else "r"
+                                        for i, color in enumerate(colors[active])))
                     transition, due = "yellow", now + YELLOW
                     reward -= .2
             excess = sum(max(0, wait - LONG_WAIT_START) for wait in stops.values())
-            reward -= (len(stops) + long_wait_weight * excess / 15) * STEP / 10
+            reward -= (len(stops) + PEDESTRIAN_WEIGHT * len(pedestrian_waits)
+                       + long_wait_weight * excess / 15) * STEP / 10
             sumo.simulationStep()
-            if now >= demand[-1][0] and not sumo.simulation.getMinExpectedNumber():
+            if now >= last_depart and not sumo.simulation.getMinExpectedNumber():
                 break
         if command is not None:
             raise ValueError("指揮時間超過本輪模擬結束時刻。")
