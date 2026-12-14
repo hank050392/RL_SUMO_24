@@ -42,7 +42,10 @@ class VehicleDetector:
         import numpy as np
 
         self.cv, self.np = cv2, np
-        self.net = cv2.dnn.readNetFromONNX(str(model))
+        try:
+            self.net = cv2.dnn.readNetFromONNX(str(model))
+        except cv2.error as error:
+            raise ValueError(f"OpenCV 無法讀取攝影機模型 {model}。") from error
         grids, scales = [], []
         for stride in (8, 16, 32):
             x, y = np.meshgrid(np.arange(640 // stride), np.arange(640 // stride))

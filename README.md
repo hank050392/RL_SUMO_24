@@ -16,7 +16,7 @@ python app.py --open
 
 若瀏覽器沒有自行開啟，輸入 <http://127.0.0.1:8765>。關閉程式請在終端機按 Ctrl+C。埠口被佔用時可改用 `python app.py --port 8766 --open`。首頁開啟後即可匯入車流。
 
-`download_models.py` 會下載 MP4 分析和即時攝影機所需的 ONNX 權重，並驗證 SHA-256。只使用 CSV 車流時可略過。
+`download_models.py` 會下載 MP4 分析和即時攝影機所需的 ONNX 權重，並驗證 SHA-256。只匯入 JSON 或 CSV 時可略過，直接用 `python app.py --open` 啟動。需要開啟攝影機模式時，先下載模型，再加上對應的 `--camera` 選項。
 
 ## 專題簡報與示範影片
 

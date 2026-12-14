@@ -551,11 +551,16 @@ def main():
     if args.camera_video and not args.camera_video.is_file():
         parser.error("--camera-video 找不到影片。")
     if args.camera or args.camera_gongyi or args.camera_video:
+        model = ROOT / "models" / "yolox.onnx"
+        if not model.is_file():
+            parser.error("找不到 models/yolox.onnx。請執行 python download_models.py，"
+                         "或用 python app.py --open 開啟純模擬。")
         try:
-            camera = Camera(ROOT / "models" / "yolox.onnx",
-                            video=args.camera_video, gongyi=args.camera_gongyi)
+            camera = Camera(model, video=args.camera_video, gongyi=args.camera_gongyi)
         except ImportError:
             parser.error("請先執行 python -m pip install -r requirements-camera.txt")
+        except (OSError, ValueError) as error:
+            parser.error(f"{error} 可執行 python download_models.py 重新驗證模型。")
     Handler.console = Console(camera)
     url = f"http://127.0.0.1:{args.port}"
     with HTTPServer(("127.0.0.1", args.port), Handler) as http:
