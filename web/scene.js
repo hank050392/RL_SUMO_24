@@ -593,8 +593,7 @@ const videoScene = (() => {
   function drawComparison() {
     if (!simulation) return;
     const chart = $("scene-comparison-chart");
-    const {agent, controlled} = simulation.comparison;
-    const baseline = simulation.pedestrians ? null : simulation.comparison.baseline;
+    const {agent, baseline, controlled} = simulation.comparison;
     if (!agent && !baseline) return;
     const surface = prepare(chart);
     if (!surface) return;
@@ -639,11 +638,10 @@ const videoScene = (() => {
 
   function renderComparison(data) {
     const panel = $("scene-comparison");
-    const {agent, baseline_type: basis, controlled, training_episodes: episodes, signalized} = data.comparison;
+    const {agent, baseline, baseline_type: basis, controlled, training_episodes: episodes, signalized} = data.comparison;
     const showPedestrians = data.pedestrians > 0;
-    const baseline = showPedestrians ? null : data.comparison.baseline;
-    $("scene-comparison-title").textContent = showPedestrians ? "通行結果" : "路網通行比較";
-    $("scene-comparison-description").textContent = showPedestrians ? "人車完成通行與停等統計"
+    $("scene-comparison-title").textContent = "路網通行比較";
+    $("scene-comparison-description").textContent = showPedestrians ? "同一張 SUMO 路網、相同車流與行人需求"
       : "同一張 SUMO 路網、同一批車輛、相同到車時間與行駛路線";
     const seconds = (value) => value == null ? "—" : `${value.toFixed(1)} 秒`;
     const rows = $("scene-comparison-rows");
@@ -652,7 +650,7 @@ const videoScene = (() => {
       : hasBackground ? "影片推估時序的 SUMO 重播" : "CSV 過線時序的 SUMO 重播";
     const rlName = "Q-learning（加久候懲罰）";
     const series = [[rlName, agent]];
-    if (!showPedestrians) series.push([replayName, baseline]);
+    series.push([replayName, baseline]);
     if (controlled) series.push(["操作後模擬", controlled]);
     $("pedestrians-arrived-header").hidden = $("pedestrian-wait-header").hidden = !showPedestrians;
     for (const [name, result] of series) {
@@ -675,8 +673,9 @@ const videoScene = (() => {
     }
     let summary = "";
     if (showPedestrians) {
-      summary = agent && (agent.arrived !== data.vehicles || agent.pedestrians_arrived !== data.pedestrians)
-        ? "部分人車在模擬截止前尚未完成通行。" : "";
+      summary = [agent, baseline].some(result => result &&
+        (result.arrived !== data.vehicles || result.pedestrians_arrived !== data.pedestrians))
+        ? "至少一組有車輛或行人尚未完成通行，請搭配完成數解讀平均停等。" : "";
     } else if (!signalized) {
       summary = "圓環採讓車規則，本輪無號誌策略可比較。";
     } else if (!data.vehicles) {
