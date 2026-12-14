@@ -1,9 +1,11 @@
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from xml.etree import ElementTree as ET
 import unittest
 
 from scene_json import read_scene_json
-from scene_network import CSV_ARMS, executable, simulate_scene
+from scene_network import CSV_ARMS, executable, pedestrian_metrics, simulate_scene
 
 
 class JsonSceneTest(unittest.TestCase):
@@ -21,6 +23,24 @@ class JsonSceneTest(unittest.TestCase):
                 "pedestrians": [{"arrival_s": 3, "crosswalk": "N"}]}
         with self.assertRaisesRegex(ValueError, "指定的行穿線"):
             read_scene_json(json.dumps(data).encode())
+
+    def test_wait_average_only_counts_completed_pedestrians(self):
+        trips = ET.fromstring("""<tripinfos>
+          <personinfo id="p0"><walk arrival="2"/></personinfo>
+          <personinfo id="p1"><walk arrival="2"/></personinfo>
+          <personinfo id="p2"><walk arrival="-1"/></personinfo>
+        </tripinfos>""")
+        with TemporaryDirectory() as directory:
+            positions = Path(directory) / "positions.xml"
+            positions.write_text("""<fcd-export>
+              <timestep time="0"><person id="p0" speed="0"/><person id="p2" speed="0"/></timestep>
+              <timestep time="0.5"><person id="p0" speed="0.03"/><person id="p1" speed="0.1"/></timestep>
+              <timestep time="1"><person id="p0" speed="1.2"/><person id="p1" speed="0"/></timestep>
+            </fcd-export>""")
+            self.assertEqual(pedestrian_metrics(trips, positions),
+                             {"pedestrians_arrived": 2, "pedestrian_mean_wait_s": .75})
+            self.assertEqual(pedestrian_metrics(ET.fromstring("<tripinfos/>"), positions),
+                             {"pedestrians_arrived": 0, "pedestrian_mean_wait_s": None})
 
     def test_sumo_renders_pedestrians_and_keeps_imported_lane_counts(self):
         try:
@@ -41,3 +61,6 @@ class JsonSceneTest(unittest.TestCase):
         self.assertTrue(any(frame[2] for frame in result["frames"]))
         self.assertTrue(any(phase["pedestrian"] for phase in result["phases"]))
         self.assertEqual(result["arrived"], 2)
+        for strategy in ["agent", "baseline"]:
+            self.assertEqual(result["comparison"][strategy]["pedestrians_arrived"], 1)
+            self.assertIsNotNone(result["comparison"][strategy]["pedestrian_mean_wait_s"])

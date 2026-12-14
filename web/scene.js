@@ -646,13 +646,20 @@ const videoScene = (() => {
     const series = [[rlName, agent]];
     series.push([replayName, baseline]);
     if (controlled) series.push(["操作後模擬", controlled]);
+    const showPedestrians = data.pedestrians > 0;
+    $("pedestrians-arrived-header").hidden = $("pedestrian-wait-header").hidden = !showPedestrians;
     for (const [name, result] of series) {
       const row = document.createElement("tr");
-      for (const value of [name, result ? `${result.arrived}／${data.vehicles}` : "—",
+      const values = [name, result ? `${result.arrived}／${data.vehicles}` : "—",
                            result?.mean_wait_s == null ? "—" : `${result.mean_wait_s.toFixed(2)} 秒`,
                            seconds(result?.max_stop_s),
                            result?.over_60_count == null || !data.vehicles ? "—"
-                             : `${(100 * result.over_60_count / data.vehicles).toFixed(1)}%（${result.over_60_count}/${data.vehicles}）`]) {
+                             : `${(100 * result.over_60_count / data.vehicles).toFixed(1)}%（${result.over_60_count}/${data.vehicles}）`];
+      if (showPedestrians) {
+        values.push(result?.pedestrians_arrived == null ? "—" : `${result.pedestrians_arrived}／${data.pedestrians}`,
+                    result?.pedestrian_mean_wait_s == null ? "—" : `${result.pedestrian_mean_wait_s.toFixed(2)} 秒`);
+      }
+      for (const value of values) {
         const cell = document.createElement("td");
         cell.textContent = value;
         row.append(cell);
@@ -674,7 +681,8 @@ const videoScene = (() => {
     }
     $("scene-comparison-summary").textContent = summary;
     $("scene-comparison-note").textContent = episodes
-      ? "平均停等統計已完成通行的車輛。最久連續停等和超過 60 秒比例為入口觀測，涵蓋尚未抵達出口的車輛。"
+      ? "車輛平均停等統計已完成通行的車輛。最久連續停等和超過 60 秒比例為入口觀測，涵蓋尚未抵達出口的車輛。"
+        + (showPedestrians ? " 行人平均停等以完成步行的人為分母，按 SUMO 每 0.5 秒的速度記錄累計停下的時間。" : "")
       : "";
     const showChart = Boolean(agent || baseline);
     $("scene-comparison-chart").hidden = !showChart;

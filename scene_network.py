@@ -11,7 +11,7 @@ from statistics import median
 from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 
-from adaptive_rl import PEDESTRIAN_MOVEMENT, TRAINING_EPISODES
+from adaptive_rl import PEDESTRIAN_MOVEMENT, STEP, TRAINING_EPISODES
 from signal_planning import (ALL_RED, MIN_GREEN, YELLOW, compatible_phases,
                              install_program, video_schedule)
 
@@ -297,6 +297,21 @@ def validate_commands(commands, phase_count, stop):
         previous = now
 
 
+def pedestrian_metrics(tripinfo, positions_path):
+    """Measure standing time from FCD for pedestrians who finished their walk."""
+    completed = {person.get("id") for person in tripinfo.findall("personinfo")
+                 if any(float(walk.get("arrival", "-1")) >= 0 for walk in person.findall("walk"))}
+    stopped_samples = 0
+    if completed:
+        for _, step in ET.iterparse(positions_path, events=("end",)):
+            if step.tag == "timestep":
+                stopped_samples += sum(person.get("id") in completed and float(person.get("speed")) < .1
+                                       for person in step.findall("person"))
+                step.clear()
+    return {"pedestrians_arrived": len(completed),
+            "pedestrian_mean_wait_s": round(STEP * stopped_samples / len(completed), 2) if completed else None}
+
+
 def simulate_scene(scene, config):
     commands = config.get("commands", [])
     if not isinstance(commands, list) or len(commands) > 256:
@@ -429,26 +444,30 @@ def simulate_scene(scene, config):
 
         def trial(net, trace=False):
             args = [executable("sumo"), "-n", str(net), "-r", "routes.xml",
-                    "--end", str(stop), "--seed", "981", "--step-length", "0.5",
+                    "--end", str(stop), "--seed", "981", "--step-length", str(STEP),
                     "--no-step-log", "true", "--time-to-teleport", "-1",
                     "--tripinfo-output", "trips.xml"]
-            if trace:
+            if trace or people:
                 args.extend(["--fcd-output", "positions.xml", "--fcd-output.attributes",
                              "id,x,y,angle,speed,lane"])
-                if signalized:
-                    args.extend(["-a", "additional.xml"])
+            if trace and signalized:
+                args.extend(["-a", "additional.xml"])
             run_sumo_command(args, directory)
 
             return read_metrics()
 
         def read_metrics():
-            trips = ET.parse(directory / "trips.xml").getroot().findall("tripinfo")
+            tripinfo = ET.parse(directory / "trips.xml").getroot()
+            trips = tripinfo.findall("tripinfo")
             arrivals = sorted(float(trip.get("arrival")) for trip in trips)
             count = len(arrivals)
-            return {"arrived": count, "last_exit_s": arrivals[-1] if count and count == len(demand) else None,
-                    "last_arrival_s": arrivals[-1] if count else None,
-                    "mean_wait_s": round(sum(float(trip.get("waitingTime")) for trip in trips) / count, 2)
-                    if count else None, "arrivals": arrivals}
+            metrics = {"arrived": count, "last_exit_s": arrivals[-1] if count and count == len(demand) else None,
+                       "last_arrival_s": arrivals[-1] if count else None,
+                       "mean_wait_s": round(sum(float(trip.get("waitingTime")) for trip in trips) / count, 2)
+                       if count else None, "arrivals": arrivals}
+            if people:
+                metrics.update(pedestrian_metrics(tripinfo, directory / "positions.xml"))
+            return metrics
 
         baseline = baseline_type = agent_result = prior_reward = None
         decisions = []
