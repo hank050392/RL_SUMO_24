@@ -531,7 +531,12 @@ const videoScene = (() => {
     draw();
     if (position < simulation.duration) animation = requestAnimationFrame(tick);
     else {
-      recordPlayback(position, signals[nextSignal - 1]?.[1], "完成播放");
+      const incomplete = simulation.arrived < simulation.vehicles ||
+        simulation.pedestrians_arrived < simulation.pedestrians;
+      if (incomplete && !status.textContent.includes("未完全清空")) {
+        status.textContent += " 到達模擬截止時間，未完全清空。";
+      }
+      recordPlayback(position, signals[nextSignal - 1]?.[1], incomplete ? "到達截止時間／未清空" : "完成播放");
       pause();
     }
   }
@@ -672,25 +677,33 @@ const videoScene = (() => {
       rows.append(row);
     }
     let summary = "";
-    if (showPedestrians) {
-      summary = [agent, baseline].some(result => result &&
-        (result.arrived !== data.vehicles || result.pedestrians_arrived !== data.pedestrians))
-        ? "至少一組有車輛或行人尚未完成通行，請搭配完成數解讀平均停等。" : "";
-    } else if (!signalized) {
+    if (!signalized) {
       summary = "圓環採讓車規則，本輪無號誌策略可比較。";
     } else if (!data.vehicles) {
       summary = "沒有可配對入口與出口的車輛。";
-    } else if ([agent, baseline].some(result => result?.arrived !== data.vehicles)) {
-      summary = "各方案完成通行的車輛數可能不同，請搭配車數解讀平均停等。";
     } else {
-      const difference = baseline.mean_wait_s - agent.mean_wait_s;
-      const reference = basis === "observed" ? "影片推估時序" : "SUMO 固定時制";
-      summary = Math.abs(difference) < .005 ? "兩組平均停等相同。"
-        : `Q-learning 比${reference}平均每輛車${difference > 0 ? "少" : "多"}停等 ${Math.abs(difference).toFixed(2)} 秒。`;
+      const incomplete = series.filter(([, result]) => result &&
+        (result.arrived < data.vehicles || (showPedestrians && result.pedestrians_arrived < data.pedestrians)));
+      if (incomplete.length) {
+        const details = incomplete.map(([name, result]) => {
+          const cars = data.vehicles - result.arrived;
+          const people = showPedestrians ? data.pedestrians - result.pedestrians_arrived : 0;
+          const counts = [cars ? `${cars} 輛車` : "", people ? `${people} 名行人` : ""].filter(Boolean);
+          const trace = cars && result.vehicles_on_network != null && result.vehicles_not_seen != null
+            ? `（最後一幀仍在路網 ${result.vehicles_on_network} 輛，整段軌跡未觀測到 ${result.vehicles_not_seen} 輛）` : "";
+          return `${name}剩 ${counts.join("及")}未完成通行${trace}`;
+        });
+        summary = `最後一筆預定到達後再模擬約 ${data.clearance_window_s} 秒。${details.join("，")}。`;
+      } else if (!showPedestrians && agent && baseline) {
+        const difference = baseline.mean_wait_s - agent.mean_wait_s;
+        const reference = basis === "observed" ? "影片推估時序" : "SUMO 固定時制";
+        summary = Math.abs(difference) < .005 ? "兩組平均停等相同。"
+          : `Q-learning 比${reference}平均每輛車${difference > 0 ? "少" : "多"}停等 ${Math.abs(difference).toFixed(2)} 秒。`;
+      }
     }
     $("scene-comparison-summary").textContent = summary;
     $("scene-comparison-note").textContent = episodes
-      ? "車輛平均停等統計已完成通行的車輛。最久連續停等和超過 60 秒比例為入口觀測，涵蓋尚未抵達出口的車輛。"
+      ? "車輛平均停等統計已完成通行的車輛。最久連續停等和超過 60 秒比例以兩組每 0.5 秒的入口車道紀錄計算，涵蓋未抵達出口的車輛。"
         + (showPedestrians ? " 行人平均停等以完成步行的人為分母，按 SUMO 每 0.5 秒的速度記錄累計停下的時間。" : "")
       : "";
     const showChart = Boolean(agent || baseline);

@@ -5,7 +5,7 @@ from xml.etree import ElementTree as ET
 import unittest
 
 from scene_json import read_scene_json
-from scene_network import (CSV_ARMS, executable, pedestrian_metrics, pedestrian_phase_options,
+from scene_network import (CSV_ARMS, executable, position_metrics, pedestrian_phase_options,
                            pedestrian_policy_rank, simulate_scene)
 
 
@@ -38,10 +38,29 @@ class JsonSceneTest(unittest.TestCase):
               <timestep time="0.5"><person id="p0" speed="0.03"/><person id="p1" speed="0.1"/></timestep>
               <timestep time="1"><person id="p0" speed="1.2"/><person id="p1" speed="0"/></timestep>
             </fcd-export>""")
-            self.assertEqual(pedestrian_metrics(trips, positions),
-                             {"pedestrians_arrived": 2, "pedestrian_total_wait_s": 1.5, "pedestrian_mean_wait_s": .75})
-            self.assertEqual(pedestrian_metrics(ET.fromstring("<tripinfos/>"), positions),
-                             {"pedestrians_arrived": 0, "pedestrian_total_wait_s": 0, "pedestrian_mean_wait_s": None})
+            metrics = position_metrics(trips, positions, 0)
+            self.assertEqual(metrics["pedestrians_arrived"], 2)
+            self.assertEqual(metrics["pedestrian_total_wait_s"], 1.5)
+            self.assertEqual(metrics["pedestrian_mean_wait_s"], .75)
+            self.assertIsNone(position_metrics(ET.fromstring("<tripinfos/>"), positions, 0)["pedestrian_mean_wait_s"])
+
+    def test_vehicle_stops_reset_and_count_unfinished_vehicles(self):
+        def vehicle(number, lane, speed):
+            return f'<vehicle id="{number}" lane="{lane}" speed="{speed}"/>'
+
+        with TemporaryDirectory() as directory:
+            positions = Path(directory) / "positions.xml"
+            frames = []
+            for step in range(122):
+                elements = vehicle(0, "in0_0", 0) + vehicle(1, "in1_0", 2 if step == 60 else 0)
+                elements += vehicle(2, "out0_0", 0)
+                frames.append(f'<timestep time="{step / 2}">{elements}</timestep>')
+            positions.write_text("<fcd-export>" + "".join(frames) + "</fcd-export>")
+            result = position_metrics(ET.fromstring("<tripinfos/>"), positions, 4)
+        self.assertEqual(result["max_stop_s"], 61)
+        self.assertEqual(result["over_60_count"], 1)
+        self.assertEqual(result["vehicles_on_network"], 3)
+        self.assertEqual(result["vehicles_not_seen"], 1)
 
     def test_shared_option_reuses_compatible_sumo_greens(self):
         moves = frozenset({(0, 2)})
@@ -82,3 +101,5 @@ class JsonSceneTest(unittest.TestCase):
         for strategy in ["agent", "baseline"]:
             self.assertEqual(result["comparison"][strategy]["pedestrians_arrived"], 1)
             self.assertIsNotNone(result["comparison"][strategy]["pedestrian_mean_wait_s"])
+            self.assertGreaterEqual(result["comparison"][strategy]["max_stop_s"], 0)
+            self.assertGreaterEqual(result["comparison"][strategy]["over_60_count"], 0)

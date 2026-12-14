@@ -16,6 +16,9 @@ from signal_planning import (ALL_RED, MIN_GREEN, YELLOW, compatible_phases,
                              install_program, video_schedule)
 
 
+CLEARANCE_WINDOW_S = 240
+
+
 def metric_point(point, aspect):
     return float(point[0]) * 120, (1 - float(point[1])) * 120 / aspect
 
@@ -297,20 +300,40 @@ def validate_commands(commands, phase_count, stop):
         previous = now
 
 
-def pedestrian_metrics(tripinfo, positions_path):
-    """Measure standing time from FCD for pedestrians who finished their walk."""
-    completed = {person.get("id") for person in tripinfo.findall("personinfo")
-                 if any(float(walk.get("arrival", "-1")) >= 0 for walk in person.findall("walk"))}
-    stopped_samples = 0
-    if completed:
-        for _, step in ET.iterparse(positions_path, events=("end",)):
-            if step.tag == "timestep":
-                stopped_samples += sum(person.get("id") in completed and float(person.get("speed")) < .1
-                                       for person in step.findall("person"))
-                step.clear()
-    total_wait = STEP * stopped_samples
-    return {"pedestrians_arrived": len(completed), "pedestrian_total_wait_s": total_wait,
-            "pedestrian_mean_wait_s": round(total_wait / len(completed), 2) if completed else None}
+def position_metrics(tripinfo, positions_path, vehicle_count):
+    """Use the same sampled entry-lane wait definition for every strategy."""
+    completed_people = {person.get("id") for person in tripinfo.findall("personinfo")
+                        if any(float(walk.get("arrival", "-1")) >= 0 for walk in person.findall("walk"))}
+    seen = set()
+    on_network = 0
+    previous_stops = {}
+    peaks = defaultdict(int)
+    pedestrian_samples = 0
+    for _, step in ET.iterparse(positions_path, events=("end",)):
+        if step.tag != "timestep":
+            continue
+        vehicles = step.findall("vehicle")
+        on_network = len(vehicles)
+        current_stops = {}
+        for vehicle in vehicles:
+            vehicle_id = vehicle.get("id")
+            seen.add(vehicle_id)
+            if vehicle.get("lane", "").startswith("in") and float(vehicle.get("speed")) < .1:
+                samples = previous_stops.get(vehicle_id, 0) + 1
+                current_stops[vehicle_id] = samples
+                peaks[vehicle_id] = max(peaks[vehicle_id], samples)
+        previous_stops = current_stops
+        pedestrian_samples += sum(person.get("id") in completed_people and float(person.get("speed")) < .1
+                                  for person in step.findall("person"))
+        step.clear()
+    pedestrian_wait = STEP * pedestrian_samples
+    return {"max_stop_s": STEP * max(peaks.values(), default=0),
+            "over_60_count": sum(samples * STEP > 60 for samples in peaks.values()),
+            "vehicles_on_network": on_network, "vehicles_not_seen": max(0, vehicle_count - len(seen)),
+            "pedestrians_arrived": len(completed_people), "pedestrian_total_wait_s": pedestrian_wait,
+            "pedestrian_mean_wait_s": round(pedestrian_wait / len(completed_people), 2)
+            if completed_people else None}
+
 
 
 def pedestrian_phase_options(phases, crossing_signals):
@@ -462,17 +485,15 @@ def simulate_scene(scene, config):
         ET.ElementTree(routes).write(directory / "routes.xml", encoding="utf-8")
 
         last_depart = max(demand[-1][0] if demand else 0, people[-1][0] if people else 0)
-        stop = round(last_depart + 240) if demand else 75
+        stop = round(last_depart + CLEARANCE_WINDOW_S) if demand else 75
         original = directory / "generated.net.xml"
 
         def trial(net, trace=False):
             args = [executable("sumo"), "-n", str(net), "-r", "routes.xml",
                     "--end", str(stop), "--seed", "981", "--step-length", str(STEP),
                     "--no-step-log", "true", "--time-to-teleport", "-1",
-                    "--tripinfo-output", "trips.xml"]
-            if trace or people:
-                args.extend(["--fcd-output", "positions.xml", "--fcd-output.attributes",
-                             "id,x,y,angle,speed,lane"])
+                    "--tripinfo-output", "trips.xml", "--fcd-output", "positions.xml",
+                    "--fcd-output.attributes", "id,x,y,angle,speed,lane"]
             if trace and signalized:
                 args.extend(["-a", "additional.xml"])
             run_sumo_command(args, directory)
@@ -488,9 +509,9 @@ def simulate_scene(scene, config):
             metrics = {"arrived": count, "last_exit_s": arrivals[-1] if count and count == len(demand) else None,
                        "last_arrival_s": arrivals[-1] if count else None,
                        "mean_wait_s": round(total_wait / count, 2) if count else None, "arrivals": arrivals}
+            metrics.update(position_metrics(tripinfo, directory / "positions.xml", len(demand)))
             if people:
                 metrics["vehicle_total_wait_s"] = total_wait
-                metrics.update(pedestrian_metrics(tripinfo, directory / "positions.xml"))
             return metrics
 
         baseline = baseline_type = agent_result = prior_reward = None
@@ -533,11 +554,11 @@ def simulate_scene(scene, config):
                     settings.update(phases=[(sorted(moves), state) for moves, state in variant], weights=None)
                     if not people:
                         settings["penalize_long_wait"] = False
-                        reference_reward = adaptive_run()
-                        prior_reward = {**read_metrics(), **reference_reward["waiting"]}
+                        adaptive_run()
+                        prior_reward = read_metrics()
                         settings["penalize_long_wait"] = True
                     evaluation = adaptive_run()
-                    metrics = {**read_metrics(), **evaluation["waiting"]}
+                    metrics = read_metrics()
                     candidates.append((metrics, evaluation, variant))
                 best = min(range(len(candidates)), key=lambda i: pedestrian_policy_rank(candidates[i][0])) if people else 0
                 agent_result, evaluation, phases = candidates[best]
@@ -560,7 +581,7 @@ def simulate_scene(scene, config):
                 settings.update(phases=[(sorted(moves), state) for moves, state in phases],
                                 weights=saved["weights"], commands=commands)
                 evaluation = adaptive_run()
-            run = {**read_metrics(), **evaluation["waiting"]}
+            run = read_metrics() if replay else agent_result
             signals, decisions = evaluation["signals"], evaluation["decisions"]
             clearance, reference = agent_result["last_exit_s"], baseline["last_exit_s"]
             recommended = (baseline_type == "observed" and clearance is not None
@@ -610,8 +631,10 @@ def simulate_scene(scene, config):
                         "movements": [[a + 1, b + 1] for a, b in sorted(movements) if a >= 0]}
                        for movements, state in phases],
             "demand": [[time, a + 1, b + 1] for time, a, b, _ in demand],
-            "minimum_green_s": MIN_GREEN, "duration": duration,
+            "minimum_green_s": MIN_GREEN, "duration": duration, "simulation_end_s": stop,
+            "clearance_window_s": CLEARANCE_WINDOW_S if demand else None,
             "vehicles": len(demand), "arrived": arrived, "arrivals": run["arrivals"],
+            "pedestrians_arrived": run["pedestrians_arrived"],
             "decisions": [item for item in decisions if item[0] <= duration],
             "comparison": {"agent": agent_result, "baseline": baseline, "previous_reward": prior_reward,
                            "recommended": recommended,
