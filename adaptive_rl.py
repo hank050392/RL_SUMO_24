@@ -13,7 +13,6 @@ MAX_GREEN_WITH_DEMAND = 45
 STARVATION_LIMIT = 60
 LONG_WAIT_START = 30
 LONG_WAIT_WEIGHT = 2
-PEDESTRIAN_MOVEMENT = (-1, -1)
 PEDESTRIAN_WEIGHT = 1.5
 
 
@@ -61,6 +60,7 @@ def episode(sumo, settings, q, seed, rng, epsilon, trace=False):
     ingresses = settings["ingresses"]
     pedestrian_links = set(settings.get("pedestrian_links", []))
     crossings = set(settings.get("crossing_edges", []))
+    pedestrian_crosswalks = settings.get("pedestrian_crosswalks", [])
     last_depart = settings.get("last_depart", demand[-1][0])
     commands = iter(settings["commands"] if trace else [])
     command = next(commands, None)
@@ -100,12 +100,12 @@ def episode(sumo, settings, q, seed, rng, epsilon, trace=False):
                     occupied |= edge in crossings
                     if edge.startswith(":center_w"):
                         wait = sumo.person.getWaitingTime(person)
-                        counts[PEDESTRIAN_MOVEMENT] = counts.get(PEDESTRIAN_MOVEMENT, 0) + (
+                        movement = (-1, pedestrian_crosswalks[int(person[1:])])
+                        counts[movement] = counts.get(movement, 0) + (
                             PEDESTRIAN_WEIGHT if wait > 0 else .25)
                         if wait > 0:
                             pedestrian_waits.append(wait)
-                if pedestrian_waits:
-                    waiting[PEDESTRIAN_MOVEMENT] = max(pedestrian_waits)
+                            waiting[movement] = max(waiting.get(movement, 0), wait)
             if trace:
                 for vehicle, wait in stops.items():
                     peak_stops[vehicle] = max(peak_stops.get(vehicle, 0), wait)

@@ -5,7 +5,8 @@ from xml.etree import ElementTree as ET
 import unittest
 
 from scene_json import read_scene_json
-from scene_network import CSV_ARMS, executable, pedestrian_metrics, simulate_scene
+from scene_network import (CSV_ARMS, executable, pedestrian_metrics, pedestrian_phase_options,
+                           pedestrian_policy_rank, simulate_scene)
 
 
 class JsonSceneTest(unittest.TestCase):
@@ -38,9 +39,26 @@ class JsonSceneTest(unittest.TestCase):
               <timestep time="1"><person id="p0" speed="1.2"/><person id="p1" speed="0"/></timestep>
             </fcd-export>""")
             self.assertEqual(pedestrian_metrics(trips, positions),
-                             {"pedestrians_arrived": 2, "pedestrian_mean_wait_s": .75})
+                             {"pedestrians_arrived": 2, "pedestrian_total_wait_s": 1.5, "pedestrian_mean_wait_s": .75})
             self.assertEqual(pedestrian_metrics(ET.fromstring("<tripinfos/>"), positions),
-                             {"pedestrians_arrived": 0, "pedestrian_mean_wait_s": None})
+                             {"pedestrians_arrived": 0, "pedestrian_total_wait_s": 0, "pedestrian_mean_wait_s": None})
+
+    def test_shared_option_reuses_compatible_sumo_greens(self):
+        moves = frozenset({(0, 2)})
+        exclusive, shared = pedestrian_phase_options([(moves, "GGr")], {0: {1}, 2: {2}})
+        self.assertEqual(exclusive, [(moves, "Grr"), (frozenset({(-1, 0), (-1, 2)}), "rGG")])
+        self.assertEqual(shared, [(moves | {(-1, 0)}, "GGr"), exclusive[-1]])
+        self.assertEqual(pedestrian_phase_options([(moves, "Grr")], {0: {1}, 2: {2}}), [exclusive])
+
+    def test_policy_ranking_prefers_completion_before_total_stops(self):
+        def result(cars, people, car_wait, pedestrian_wait):
+            return {"arrived": cars, "pedestrians_arrived": people,
+                    "vehicle_total_wait_s": car_wait, "pedestrian_total_wait_s": pedestrian_wait}
+
+        a = result(85, 13, 10, 3)
+        b = result(85, 15, 13, 6)
+        c = result(85, 15, 16, 1)
+        self.assertEqual(min([a, b, c], key=pedestrian_policy_rank), c)
 
     def test_sumo_renders_pedestrians_and_keeps_imported_lane_counts(self):
         try:

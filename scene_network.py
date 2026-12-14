@@ -11,7 +11,7 @@ from statistics import median
 from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 
-from adaptive_rl import PEDESTRIAN_MOVEMENT, STEP, TRAINING_EPISODES
+from adaptive_rl import STEP, TRAINING_EPISODES
 from signal_planning import (ALL_RED, MIN_GREEN, YELLOW, compatible_phases,
                              install_program, video_schedule)
 
@@ -308,8 +308,29 @@ def pedestrian_metrics(tripinfo, positions_path):
                 stopped_samples += sum(person.get("id") in completed and float(person.get("speed")) < .1
                                        for person in step.findall("person"))
                 step.clear()
-    return {"pedestrians_arrived": len(completed),
-            "pedestrian_mean_wait_s": round(STEP * stopped_samples / len(completed), 2) if completed else None}
+    total_wait = STEP * stopped_samples
+    return {"pedestrians_arrived": len(completed), "pedestrian_total_wait_s": total_wait,
+            "pedestrian_mean_wait_s": round(total_wait / len(completed), 2) if completed else None}
+
+
+def pedestrian_phase_options(phases, crossing_signals):
+    """Use SUMO's native compatible greens and keep a dedicated walking phase."""
+    count = len(phases[0][1])
+    pedestrian_links = {i for indices in crossing_signals.values() for i in indices}
+    walking_moves = frozenset((-1, arm) for arm in crossing_signals)
+    walking = (walking_moves, "".join("G" if i in pedestrian_links else "r" for i in range(count)))
+    exclusive = [(moves, "".join("r" if i in pedestrian_links else c for i, c in enumerate(state)))
+                 for moves, state in phases] + [walking]
+    shared = [(moves | frozenset((-1, arm) for arm, indices in crossing_signals.items()
+                                 if any(state[i] in "Gg" for i in indices)), state)
+              for moves, state in phases] + [walking]
+    return [exclusive] if exclusive == shared else [exclusive, shared]
+
+
+def pedestrian_policy_rank(result):
+    """Prefer completed trips, then minimize person- and vehicle-seconds stopped."""
+    return (-(result["arrived"] + result["pedestrians_arrived"]),
+            result["vehicle_total_wait_s"] + result["pedestrian_total_wait_s"])
 
 
 def simulate_scene(scene, config):
@@ -402,17 +423,19 @@ def simulate_scene(scene, config):
                                          if link.get("from") == edge.get("id") and link.get("tl") == "center"]})
         signalized = network.find("tlLogic[@id='center']") is not None
         phases = compatible_phases(network.find("tlLogic[@id='center']"), links) if signalized else []
-        crossing_edges = {edge.get("id") for edge in network_edges if edge.get("function") == "crossing"}
-        pedestrian_links = sorted({int(link.get("linkIndex")) for link in links
-                                   if link.get("to") in crossing_edges and link.get("tl") == "center"})
+        crossing_edges = {edge.get("id"): edge for edge in network_edges if edge.get("function") == "crossing"}
+        crossing_signals = defaultdict(set)
         if people:
-            if not phases or not pedestrian_links:
+            for link in links:
+                crossing = crossing_edges.get(link.get("to"))
+                if crossing is not None and link.get("tl") == "center":
+                    inbound = next(edge for edge in crossing.get("crossingEdges").split()
+                                   if edge.startswith("in"))
+                    crossing_signals[int(inbound[2:])].add(int(link.get("linkIndex")))
+            if not phases or not set(layout["crosswalks"]).issubset(crossing_signals):
                 raise ValueError("SUMO 未生成可用的行人號誌。")
-            length = len(phases[0][1])
-            phases = [(moves, "".join("r" if i in pedestrian_links else c
-                                      for i, c in enumerate(state))) for moves, state in phases]
-            phases.append((frozenset({PEDESTRIAN_MOVEMENT}), "".join(
-                "G" if i in pedestrian_links else "r" for i in range(length))))
+        pedestrian_links = sorted({i for indices in crossing_signals.values() for i in indices})
+        phase_options = pedestrian_phase_options(phases, crossing_signals) if people else [phases]
         if commands and not phases:
             raise ValueError("這個路網沒有可調整的號誌時相。")
         routes = ET.Element("routes")
@@ -461,11 +484,12 @@ def simulate_scene(scene, config):
             trips = tripinfo.findall("tripinfo")
             arrivals = sorted(float(trip.get("arrival")) for trip in trips)
             count = len(arrivals)
+            total_wait = sum(float(trip.get("waitingTime")) for trip in trips)
             metrics = {"arrived": count, "last_exit_s": arrivals[-1] if count and count == len(demand) else None,
                        "last_arrival_s": arrivals[-1] if count else None,
-                       "mean_wait_s": round(sum(float(trip.get("waitingTime")) for trip in trips) / count, 2)
-                       if count else None, "arrivals": arrivals}
+                       "mean_wait_s": round(total_wait / count, 2) if count else None, "arrivals": arrivals}
             if people:
+                metrics["vehicle_total_wait_s"] = total_wait
                 metrics.update(pedestrian_metrics(tripinfo, directory / "positions.xml"))
             return metrics
 
@@ -474,18 +498,18 @@ def simulate_scene(scene, config):
         plan_signals = []
         recommended = False
         if signalized and demand and phases:
-            validate_commands(commands, len(phases), stop)
             cache_key = (tuple(arms), tuple(map(tuple, lane_counts)), cx, cy, radius)
             cache = scene.setdefault("adaptive_rl", {})
             saved = cache.get(cache_key)
             settings = {
                 "sumo": executable("sumo"), "stop": stop, "demand": demand,
                 "ingresses": [f"in{i}" for i in range(len(arms))],
-                "phases": [(sorted(moves), state) for moves, state in phases],
+                "phases": [],
                 "weights": saved["weights"] if saved else None, "commands": [],
                 "penalize_long_wait": True, "last_depart": last_depart,
                 "pedestrian_links": pedestrian_links if people else [],
                 "crossing_edges": sorted(crossing_edges) if people else [],
+                "pedestrian_crosswalks": [(origin + 1) % len(arms) for _, origin, _ in people],
             }
 
             def adaptive_run():
@@ -504,26 +528,37 @@ def simulate_scene(scene, config):
                 else:
                     baseline = trial(original)
                     baseline_type = "fixed"
-                settings["penalize_long_wait"] = False
-                reference_reward = adaptive_run()
-                prior_reward = {**read_metrics(), **reference_reward["waiting"]}
-                settings["penalize_long_wait"] = True
-                evaluation = adaptive_run()
-                agent_result = {**read_metrics(), **evaluation["waiting"]}
+                candidates = []
+                for variant in phase_options:
+                    settings.update(phases=[(sorted(moves), state) for moves, state in variant], weights=None)
+                    if not people:
+                        settings["penalize_long_wait"] = False
+                        reference_reward = adaptive_run()
+                        prior_reward = {**read_metrics(), **reference_reward["waiting"]}
+                        settings["penalize_long_wait"] = True
+                    evaluation = adaptive_run()
+                    metrics = {**read_metrics(), **evaluation["waiting"]}
+                    candidates.append((metrics, evaluation, variant))
+                best = min(range(len(candidates)), key=lambda i: pedestrian_policy_rank(candidates[i][0])) if people else 0
+                agent_result, evaluation, phases = candidates[best]
                 saved = {"baseline": baseline, "basis": baseline_type, "agent": agent_result,
-                         "previous_reward": prior_reward,
+                         "previous_reward": prior_reward, "phases": phases,
                          "weights": evaluation["weights"], "signals": evaluation["signals"]}
                 if len(cache) >= 4:
                     cache.pop(next(iter(cache)))
                 cache[cache_key] = saved
-            elif not commands:
-                evaluation = adaptive_run()
+                replay = bool(commands) or best != len(candidates) - 1
+            else:
+                replay = True
 
+            phases = saved["phases"]
+            validate_commands(commands, len(phases), stop)
             baseline, baseline_type, agent_result = saved["baseline"], saved["basis"], saved["agent"]
             prior_reward = saved["previous_reward"]
             plan_signals = saved["signals"]
-            if commands:
-                settings.update(weights=saved["weights"], commands=commands)
+            if replay:
+                settings.update(phases=[(sorted(moves), state) for moves, state in phases],
+                                weights=saved["weights"], commands=commands)
                 evaluation = adaptive_run()
             run = {**read_metrics(), **evaluation["waiting"]}
             signals, decisions = evaluation["signals"], evaluation["decisions"]
@@ -571,7 +606,7 @@ def simulate_scene(scene, config):
             "lane_counts": lane_counts, "signals": [item for item in signals if item[0] <= duration],
             "agent_signals": [item for item in plan_signals if item[0] <= duration],
             "pedestrians": len(people), "pedestrian_links": pedestrian_links if people else [],
-            "phases": [{"state": state, "pedestrian": PEDESTRIAN_MOVEMENT in movements,
+            "phases": [{"state": state, "pedestrian": any(a < 0 for a, _ in movements),
                         "movements": [[a + 1, b + 1] for a, b in sorted(movements) if a >= 0]}
                        for movements, state in phases],
             "demand": [[time, a + 1, b + 1] for time, a, b, _ in demand],

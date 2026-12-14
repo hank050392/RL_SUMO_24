@@ -62,9 +62,9 @@ const videoScene = (() => {
   }
 
   function phaseLabel(phase, index) {
-    if (phase.pedestrian) return `方案 ${index + 1}｜行人專用`;
+    if (phase.pedestrian && !phase.movements.length) return `方案 ${index + 1}｜行人專用`;
     const incoming = [...new Set(phase.movements.map(([from]) => from))];
-    return `方案 ${index + 1}｜入口 ${incoming.join("、")}`;
+    return `方案 ${index + 1}｜入口 ${incoming.join("、")}${phase.pedestrian ? "與行人" : ""}`;
   }
 
   function observe(time) {
@@ -93,8 +93,9 @@ const videoScene = (() => {
     const locked = !green || time - active[0] < simulation.minimum_green_s;
     const candidates = simulation.phases.map((phase, index) => {
       const current = green && phase.state === active[1];
-      const road = phase.pedestrian ? pedestrians.filter(([, , speed]) => speed < .1).length
-        : phase.movements.reduce((sum, [a, b]) => sum + weight(a, b), 0);
+      const vehicleDemand = phase.movements.reduce((sum, [a, b]) => sum + weight(a, b), 0);
+      const walkingDemand = phase.pedestrian ? pedestrians.filter(([, , speed]) => speed < .1).length : 0;
+      const road = vehicleDemand + walkingDemand;
       let bonus = 0;
       if (goal.value === "priority") {
         bonus = 2 * phase.movements.reduce((sum, [a, b]) => sum + (a === priority ? weight(a, b) : 0), 0);
@@ -449,7 +450,8 @@ const videoScene = (() => {
     }
     const phase = $("scene-phase");
     const walking = simulation.pedestrian_links?.some(i => /[Gg]/.test(colors?.[i] ?? ""));
-    phase.textContent = walking ? "行人放行" : !colors ? "圓環讓車" : greenApproaches.length ? "放行中" : yellow ? "黃燈過渡" : "全紅／清空";
+    phase.textContent = walking ? (greenApproaches.length ? "人車放行" : "行人放行")
+      : !colors ? "圓環讓車" : greenApproaches.length ? "放行中" : yellow ? "黃燈過渡" : "全紅／清空";
     phase.classList.toggle("transit", yellow || Boolean(colors && !greenApproaches.length && !walking));
     renderControl(Math.floor(position * 2) / 2, force === true);
     const frameIndex = Math.min(frames.length - 1, Math.floor(position * 2));
@@ -502,8 +504,9 @@ const videoScene = (() => {
   function describeSignal(state) {
     if (!state) return simulation.comparison.signalized ? "等待時相" : "圓環讓車";
     const green = simulation.approaches.filter(approach => approach.links.some(index => /[Gg]/.test(state[index])));
-    if (green.length) return `入口 ${green.map(approach => approach.number).join("、")} 放行`;
-    if (simulation.pedestrian_links?.some(i => /[Gg]/.test(state[i] ?? ""))) return "行人放行";
+    const walking = simulation.pedestrian_links?.some(i => /[Gg]/.test(state[i] ?? ""));
+    if (green.length) return `入口 ${green.map(approach => approach.number).join("、")}${walking ? "與行人" : ""} 放行`;
+    if (walking) return "行人放行";
     return /y/i.test(state) ? "黃燈過渡" : "全紅清空";
   }
 
@@ -590,7 +593,8 @@ const videoScene = (() => {
   function drawComparison() {
     if (!simulation) return;
     const chart = $("scene-comparison-chart");
-    const {agent, baseline, controlled} = simulation.comparison;
+    const {agent, controlled} = simulation.comparison;
+    const baseline = simulation.pedestrians ? null : simulation.comparison.baseline;
     if (!agent && !baseline) return;
     const surface = prepare(chart);
     if (!surface) return;
@@ -635,8 +639,12 @@ const videoScene = (() => {
 
   function renderComparison(data) {
     const panel = $("scene-comparison");
-    const {agent, baseline, baseline_type: basis, controlled,
-      training_episodes: episodes, signalized} = data.comparison;
+    const {agent, baseline_type: basis, controlled, training_episodes: episodes, signalized} = data.comparison;
+    const showPedestrians = data.pedestrians > 0;
+    const baseline = showPedestrians ? null : data.comparison.baseline;
+    $("scene-comparison-title").textContent = showPedestrians ? "通行結果" : "路網通行比較";
+    $("scene-comparison-description").textContent = showPedestrians ? "人車完成通行與停等統計"
+      : "同一張 SUMO 路網、同一批車輛、相同到車時間與行駛路線";
     const seconds = (value) => value == null ? "—" : `${value.toFixed(1)} 秒`;
     const rows = $("scene-comparison-rows");
     rows.replaceChildren();
@@ -644,9 +652,8 @@ const videoScene = (() => {
       : hasBackground ? "影片推估時序的 SUMO 重播" : "CSV 過線時序的 SUMO 重播";
     const rlName = "Q-learning（加久候懲罰）";
     const series = [[rlName, agent]];
-    series.push([replayName, baseline]);
+    if (!showPedestrians) series.push([replayName, baseline]);
     if (controlled) series.push(["操作後模擬", controlled]);
-    const showPedestrians = data.pedestrians > 0;
     $("pedestrians-arrived-header").hidden = $("pedestrian-wait-header").hidden = !showPedestrians;
     for (const [name, result] of series) {
       const row = document.createElement("tr");
@@ -667,7 +674,10 @@ const videoScene = (() => {
       rows.append(row);
     }
     let summary = "";
-    if (!signalized) {
+    if (showPedestrians) {
+      summary = agent && (agent.arrived !== data.vehicles || agent.pedestrians_arrived !== data.pedestrians)
+        ? "部分人車在模擬截止前尚未完成通行。" : "";
+    } else if (!signalized) {
       summary = "圓環採讓車規則，本輪無號誌策略可比較。";
     } else if (!data.vehicles) {
       summary = "沒有可配對入口與出口的車輛。";
