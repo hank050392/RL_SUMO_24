@@ -17,6 +17,21 @@ const videoScene = (() => {
   const logHeader = ["模擬時間（秒）", "模式", "建議", "執行目標", "操作", "資料來源"];
   const log = [];
   let sourceName = "", nextSignal = 0;
+  let transitionEnd = null;
+  const advance = document.createElement("button");
+  advance.type = "button";
+  advance.hidden = true;
+  $("manual-choices").append(advance);
+
+  function isGreen(state) {
+    return /[Gg]/.test(state ?? "") && !/y/i.test(state);
+  }
+
+  // SUMO can extend all-red until pedestrians leave the crossing.
+  function nextGreen(time) {
+    return simulation.signals.find(([at, state]) => at > time && isGreen(state))?.[0]
+      ?? simulation.duration;
+  }
 
   function resetLog() {
     log.length = 0;
@@ -89,7 +104,7 @@ const videoScene = (() => {
     const plannedState = simulation.agent_signals.findLast(([at]) => at <= time)?.[1];
     const planned = /[Gg]/.test(plannedState ?? "") ? plannedState
       : simulation.agent_signals.find(([at, state]) => at > time && /[Gg]/.test(state))?.[1];
-    const green = /[Gg]/.test(active?.[1] ?? "") && !/y/i.test(active[1]);
+    const green = isGreen(active?.[1]);
     const locked = !green || time - active[0] < simulation.minimum_green_s;
     const candidates = simulation.phases.map((phase, index) => {
       const current = green && phase.state === active[1];
@@ -150,6 +165,9 @@ const videoScene = (() => {
     const lastCommand = commands.at(-1)?.[0] ?? -1;
     const enabled = !acting && !building && time > lastCommand &&
       time < simulation.duration && arrived < simulation.vehicles;
+    const finished = time >= simulation.duration || arrived >= simulation.vehicles;
+    advance.hidden = !candidates.length || acting || building || finished || (enabled && Boolean(best));
+    advance.textContent = time <= lastCommand ? "回到最近一次指揮後" : "前進至切換結束";
     const buttons = $("manual-buttons");
     if (!buttons.children.length && candidates.length) {
       for (const candidate of candidates) {
@@ -169,8 +187,12 @@ const videoScene = (() => {
       ? review.greenRemaining
         ? `最短綠燈尚有 ${review.greenRemaining.toFixed(1)} 秒。目前路口排隊 ${total} 輛。`
         : `建議 ${best.label}。目前路口排隊 ${total} 輛。`
-      : candidates.length ? "黃燈或全紅期間，請等目前切換完成。"
+      : candidates.length ? `黃燈或全紅期間暫停選擇，距切換結束 ${(nextGreen(time) - time).toFixed(1)} 秒。`
         : "這個路網依 SUMO 的環道優先規則通行。";
+    if (finished && candidates.length) {
+      $("scene-advice").textContent = arrived >= simulation.vehicles ? "車輛已全數通過" : "已到模擬終點";
+      $("advice-text").textContent = "本輪車輛指揮已結束，可使用時間軸回看。";
+    }
     $("score").textContent = time <= lastCommand ? "回看已執行的時相。請前進到最近一次指揮後繼續操作。"
       : best ? `總分 ${best.total.toFixed(1)}` : "";
     $("tradeoff").textContent = candidates.length
@@ -199,6 +221,7 @@ const videoScene = (() => {
   }
 
   function clearControls() {
+    advance.hidden = true;
     commands = [];
     acting = false;
     reviewTime = -1;
@@ -220,8 +243,17 @@ const videoScene = (() => {
   }
 
   async function simulate(config) {
-    const response = await fetch(path + "/simulate", {method: "POST",
-      headers: {"Content-Type": "application/json"}, body: JSON.stringify(config)});
+    let response = await fetch(path + "/simulate", {method: "POST",
+      headers: {"Content-Type": "application/json", "X-Video-View": "scene"}, body: JSON.stringify(config)});
+    if (response.status === 202) {
+      const {job} = await response.json();
+      const started = Date.now();
+      do {
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        status.textContent = `SUMO 排隊或模擬中，已等候 ${Math.floor((Date.now() - started) / 1000)} 秒…`;
+        response = await fetch("/api/jobs/" + encodeURIComponent(job));
+      } while (response.status === 202);
+    }
     const data = await response.json();
     if (!response.ok) throw Error(data.error);
     return data;
@@ -271,6 +303,7 @@ const videoScene = (() => {
         $("reset").disabled = false;
         $("scene-edit").disabled = !hasBackground;
         draw(true);
+        finishTransition();
       }
     }
   }
@@ -498,8 +531,31 @@ const videoScene = (() => {
   function pause() {
     if (animation) cancelAnimationFrame(animation);
     animation = 0;
+    transitionEnd = null;
     play.textContent = "▶ 自動交管";
   }
+
+  function finishTransition() {
+    if (mode !== "manual" || !simulation || building || acting || animation) return;
+    const time = Math.floor(position * 2) / 2;
+    if (time <= (commands.at(-1)?.[0] ?? -1) || position >= simulation.duration) return;
+    const state = observe(time);
+    if (state.best || !state.candidates.length || state.arrived >= simulation.vehicles) return;
+    transitionEnd = nextGreen(time);
+    play.textContent = "暫停";
+    lastTime = performance.now();
+    animation = requestAnimationFrame(tick);
+  }
+
+  advance.addEventListener("click", () => {
+    if (!simulation || acting || building) return;
+    pause();
+    const last = commands.at(-1)?.[0] ?? -1;
+    position = Math.min(simulation.duration, Math.max(position, last + .5));
+    const state = simulation.signals.findLast(([at]) => at <= position)?.[1];
+    if (!isGreen(state)) position = nextGreen(position);
+    draw(true);
+  });
 
   function describeSignal(state) {
     if (!state) return simulation.comparison.signalized ? "等待時相" : "圓環讓車";
@@ -521,8 +577,14 @@ const videoScene = (() => {
   }
 
   function tick(now) {
-    position = Math.min(simulation.duration, position + (now - lastTime) * Number(speed.value) / 1000);
+    position = Math.min(transitionEnd ?? simulation.duration, position + (now - lastTime) * Number(speed.value) / 1000);
     lastTime = now;
+    if (transitionEnd !== null) {
+      draw();
+      if (position < transitionEnd) animation = requestAnimationFrame(tick);
+      else pause();
+      return;
+    }
     const signals = simulation.signals;
     while (nextSignal < signals.length && signals[nextSignal][0] <= position) {
       const [time, state] = signals[nextSignal++];
@@ -810,6 +872,7 @@ const videoScene = (() => {
   background.addEventListener("load", drawPins);
   document.addEventListener("visibilitychange", () => { lastTime = performance.now(); });
   slider.addEventListener("input", () => {
+    if (transitionEnd !== null) pause();
     position = Number(slider.value);
     syncSignalCursor();
     lastTime = performance.now();
@@ -821,10 +884,14 @@ const videoScene = (() => {
     calibration.open = !calibration.open;
     if (calibration.open) calibration.scrollIntoView({block: "nearest"});
   });
-  $("signal").addEventListener("click", () => setMode("signal"));
+  $("signal").addEventListener("click", () => {
+    if (transitionEnd !== null) pause();
+    setMode("signal");
+  });
   $("manual").addEventListener("click", () => {
     pause();
     setMode("manual");
+    finishTransition();
   });
   $("adopt").addEventListener("click", () => decide("採用建議"));
   $("hold").addEventListener("click", () => decide("略過"));

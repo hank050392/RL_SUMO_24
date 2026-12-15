@@ -1,4 +1,5 @@
 """Download and verify the ONNX models used by C04 Traffic Agent."""
+import argparse
 from hashlib import file_digest
 from pathlib import Path
 from shutil import copyfileobj
@@ -23,9 +24,14 @@ def checksum(path):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--video-only", action="store_true", help="Only download the MP4 detector")
+    args = parser.parse_args()
     directory = Path(__file__).resolve().parent / "models"
     directory.mkdir(exist_ok=True)
     for name, (url, expected) in MODELS.items():
+        if args.video_only and name != "visdrone.onnx":
+            continue
         target = directory / name
         if target.is_file() and checksum(target) == expected:
             print(f"{name}: already verified")

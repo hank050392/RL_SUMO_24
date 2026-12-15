@@ -7,12 +7,38 @@ const importStatus = document.getElementById("import-status");
 const importProgress = document.getElementById("import-progress");
 const fileLabel = document.getElementById("import-file-label");
 let importing = false;
+const sharing = document.body.dataset.sharing === "true";
 
 const formats = {
-  video: ["video/mp4,.mp4", "選擇固定視角的路口 MP4 影片", "分析影片並生成路網", "/api/video"],
-  csv: [".csv,text/csv", "選擇 CSV 車流資料", "匯入 CSV 並規劃時序", "/api/traffic-csv"],
-  json: [".json,application/json", "選擇 JSON 路口場景", "匯入 JSON 並規劃時序", "/api/traffic-json"],
+  video: ["video/mp4,.mp4", sharing ? "固定視角路口影片（MP4，最多 95 MB）" : "選擇固定視角的路口 MP4 影片", "分析影片並生成路網", "/api/video"],
+  csv: [".csv,text/csv", "CSV 車流資料（最多 2 MiB）", "匯入 CSV 並規劃時序", "/api/traffic-csv"],
+  json: [".json,application/json", "JSON 路口場景（最多 2 MiB）", "匯入 JSON 並規劃時序", "/api/traffic-json"],
 };
+
+function upload(path, file) {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", path);
+    request.setRequestHeader("X-Video-View", "scene");
+    request.responseType = "json";
+    request.upload.onprogress = event => {
+      if (!event.lengthComputable) return;
+      const percent = Math.floor(100 * event.loaded / event.total);
+      importProgress.value = percent;
+      importStatus.textContent = "上傳中 " + percent + "%";
+    };
+    request.onerror = () => reject(Error("連線中斷，請確認分享服務仍在運作。"));
+    request.onload = () => {
+      if (request.status === 413) return reject(Error("檔案超過上傳限制，請縮短影片或壓縮檔案。"));
+      if (!request.response || request.status >= 400) {
+        reject(Error(request.response?.error || "上傳失敗，請重新整理頁面。"));
+      } else {
+        resolve(request.response);
+      }
+    };
+    request.send(file);
+  });
+}
 
 function updateImportControls() {
   [importFile.accept, fileLabel.textContent, importButton.textContent] = formats[importFormat.value];
@@ -32,18 +58,20 @@ importButton.addEventListener("click", async () => {
   if (importing || !importFile.files.length) return;
   const isVideo = importFormat.value === "video";
   const file = importFile.files[0];
+  if (file.size === 0 || (isVideo ? sharing && file.size > 95000000 : file.size > 2097152)) {
+    importProgress.hidden = true;
+    importStatus.textContent = "請選擇非空白檔案。MP4 上限 95 MB，CSV、JSON 上限 2 MiB。";
+    return;
+  }
   importing = true;
   updateImportControls();
   videoScene.pause();
   importProgress.hidden = !isVideo;
   importProgress.value = 0;
-  importStatus.textContent = isVideo ? "正在分析影片…" : "正在讀取場景資料…";
+  importStatus.textContent = isVideo ? "正在上傳影片…" : "正在讀取場景資料…";
   try {
     const path = formats[importFormat.value][3];
-    const response = await fetch(path, {method: "POST", body: file,
-      headers: {"X-Video-View": "scene"}});
-    let report = await response.json();
-    if (!response.ok) throw Error(report.error);
+    let report = await upload(path, file);
     while (report.status === "analyzing") {
       importProgress.value = report.progress;
       importStatus.textContent = `影片分析中 ${report.progress}%`;

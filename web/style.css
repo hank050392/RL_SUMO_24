@@ -154,3 +154,27 @@ html{scrollbar-gutter:stable}
   .operator { display: flex; flex-direction: column; }
   .operator .advice { flex: 1 0 auto; }
 }
+
+@media (max-width: 850px) {
+  .work, .side, .import-content, .clearance-body { grid-template-columns: minmax(0, 1fr); }
+  .import-content > *, .mission-controls, .panel-head > div { min-width: 0; max-width: 100%; }
+  .map-box { height: clamp(275px, 70vw, 410px); }
+  .transport { flex-wrap: wrap; }
+  .transport #scene-time { order: 4; flex: 1 0 100%; height: 10px; margin: 12px 0; }
+  .transport .speed-control { margin-left: auto; }
+  .transport #scene-time::-webkit-slider-thumb { width: 20px; height: 20px; }
+  .transport #scene-time::-moz-range-thumb { width: 20px; height: 20px; }
+  .panel-head, .mission { flex-wrap: wrap; }
+  #advice-text, #score { block-size: auto; }
+  button, select, .modes button, .manual-buttons button { min-height: 44px; }
+  #scene-pins { touch-action: manipulation; }
+  .panel p { overflow-wrap: anywhere; }
+}
+@media (max-width: 540px) {
+  .mission-controls, .mission-controls select, #video-analyze, #import-format { width: 100%; }
+  .heading { gap: 10px; }
+  .heading h1 { font-size: 26px; }
+  .legend { font-size: 9px; bottom: 5px; left: 5px; }
+  .stats strong { font-size: 25px; }
+  .stats article { min-width: 0; padding: 11px; }
+}

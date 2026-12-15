@@ -1,0 +1,5 @@
+-r requirements.txt
+-r requirements-camera.txt
+starlette==1.6.0
+uvicorn==0.52.1
+qrcode==8.2

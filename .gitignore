@@ -1,4 +1,5 @@
 .venv/
+.share-env/
 __pycache__/
 *.py[cod]
 models/*.onnx
