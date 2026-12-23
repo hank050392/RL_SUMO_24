@@ -178,3 +178,18 @@ html{scrollbar-gutter:stable}
   .stats strong { font-size: 25px; }
   .stats article { min-width: 0; padding: 11px; }
 }
+.junction {padding:18px; margin-bottom:14px}
+#lookup, #matches {display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+#roads {flex:1 1 360px;min-width:0;padding:10px 12px;color:#eef6ff;background:#091525;border:1px solid #384d63;border-radius:8px;font:inherit}
+.junction p {font-size:13px;color:#abc0d4;margin:9px 0 0}
+.junction a,#lookup-message {color:#64e2c1}
+#matches button {height:auto;white-space:normal}
+#matches:empty {display:none}
+#assistant {border-color:#305762}
+#model-name {font-size:12px;color:#7adcc4;font-weight:500;margin-left:8px}
+#ask,#examples {display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+#question {flex:1 1 300px;min-width:0;background:#091525;color:#eef6ff;border:1px solid #384d63;border-radius:8px;padding:12px;font:inherit}
+#examples button {font-size:13px;min-height:32px}
+#dialog {max-height:260px;overflow:auto}
+#dialog p {white-space:pre-line;color:#d1deea;line-height:1.65;font-size:14px}
+#dialog .request {color:#65dfbe;font-weight:bold}

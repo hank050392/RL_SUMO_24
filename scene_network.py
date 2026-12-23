@@ -356,7 +356,20 @@ def pedestrian_policy_rank(result):
             result["vehicle_total_wait_s"] + result["pedestrian_total_wait_s"])
 
 
+def scale_demand(demand, percent):
+    if percent == 100 or not demand:
+        return demand
+    size = max(1, round(len(demand) * percent / 100))
+    if size > 12000:
+        raise ValueError("調整後超過 12,000 輛上限，請降低比例。")
+    # Evenly sample or repeat sorted arrivals to retain the original time profile.
+    return [demand[int((i + .5) * len(demand) / size)] for i in range(size)]
+
+
 def simulate_scene(scene, config):
+    percent = config.get("percent", 100)
+    if type(percent) is not int or not 50 <= percent <= 200:
+        raise ValueError("車流比例須為 50 至 200 的整數。")
     commands = config.get("commands", [])
     if not isinstance(commands, list) or len(commands) > 256:
         raise ValueError("本輪最多可調整 256 次時相。")
@@ -406,6 +419,7 @@ def simulate_scene(scene, config):
         demand = scene["csv_demand"]
     else:
         demand = route_demand(scene, (cx, cy), arms, radius)
+    demand = scale_demand(demand, percent)
     with TemporaryDirectory() as path:
         directory = Path(path)
         if layout:
@@ -519,7 +533,7 @@ def simulate_scene(scene, config):
         plan_signals = []
         recommended = False
         if signalized and demand and phases:
-            cache_key = (tuple(arms), tuple(map(tuple, lane_counts)), cx, cy, radius)
+            cache_key = (percent, tuple(arms), tuple(map(tuple, lane_counts)), cx, cy, radius)
             cache = scene.setdefault("adaptive_rl", {})
             saved = cache.get(cache_key)
             settings = {
@@ -540,7 +554,7 @@ def simulate_scene(scene, config):
                 return json.loads((directory / "adaptive-output.json").read_text(encoding="utf-8"))
 
             if saved is None:
-                baseline_program = video_schedule(phases, demand, scene.get("duration", demand[-1][0]), stop)
+                baseline_program = None if scene.get("synthetic") else video_schedule(phases, demand, scene.get("duration", demand[-1][0]), stop)
                 if baseline_program:
                     baseline_net = directory / "video-replay.net.xml"
                     install_program(original, baseline_net, baseline_program)

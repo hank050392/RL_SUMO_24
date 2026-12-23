@@ -14,9 +14,9 @@ from queue import Empty, Queue
 from urllib.request import urlopen
 
 import qrcode
-from download_models import MODELS, checksum
+from download_models import checksum
 from scene_network import executable
-from share import MODEL, choose_password, create_app
+from share import choose_password, create_app
 import uvicorn
 
 
@@ -122,8 +122,6 @@ def share_online(server, binary, local_url):
 def main():
     for name in ("netconvert", "sumo"):
         executable(name)
-    if not MODEL.is_file() or checksum(MODEL) != MODELS[MODEL.name][1]:
-        sys.exit("請執行 python download_models.py 重新下載影片模型。")
     password = choose_password()
     # Keep the port reserved until Uvicorn takes ownership of this exact socket.
     with socket.socket() as listener:

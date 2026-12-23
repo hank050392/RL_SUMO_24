@@ -1,5 +1,7 @@
 """Local, simulation-only traffic command console."""
 import argparse
+import junction_search
+import assistant_api
 from datetime import datetime, timedelta, timezone
 import csv
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -437,7 +439,10 @@ class Handler(BaseHTTPRequestHandler):
         if not path.exists():
             self.json({"error": "這份實驗結果尚未產生。"}, 404)
             return
-        self.respond(200, path.read_bytes(), mime + "; charset=utf-8")
+        content = path.read_bytes()
+        if self.path == "/":
+            content = junction_search.search_page(content.decode()).encode()
+        self.respond(200, content, mime + "; charset=utf-8")
 
     def do_POST(self):
         if self.path.startswith("/api/video/scene/") and self.path.endswith("/simulate"):
@@ -491,26 +496,17 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as error:
                 self.json({"error": str(error)}, 400)
             return
-        if self.path == "/api/video":
+        if self.path in ("/api/junction", "/api/assistant"):
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                scene_view = self.headers.get("X-Video-View") == "scene"
-                if length <= 0:
-                    raise ValueError("請選擇影片。")
-                region, margin = None, .18
-                if not scene_view:
-                    region = json.loads(self.headers.get("X-Video-Region", "null"))
-                    margin = float(self.headers.get("X-Entry-Margin", ".18"))
-                    if (not isinstance(region, list) or len(region) != 4
-                            or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in region)
-                            or region[2] - region[0] < 0.08 or region[3] - region[1] < 0.08):
-                        raise ValueError("請選擇影片並框出完整路口。")
-                    left, top, right, bottom = region
-                    dx, dy = margin * (right - left), margin * (bottom - top)
-                    if not .02 <= margin <= .60 or min(left - dx, top - dy, 1 - right - dx, 1 - bottom - dy) <= 0:
-                        raise ValueError("外側進場線必須完整落在影片內，請調整綠框或外框距離。")
-                self.json(self.console.video_import.submit(self.rfile, length, region, margin, scene_view=scene_view), 202)
-            except (ValueError, OSError) as error:
+                if not 0 < length <= 8192 or self.headers.get("X-Video-View") != "scene":
+                    raise ValueError("請從指揮台搜尋。")
+                body = self.rfile.read(length)
+                if self.path == "/api/assistant":
+                    self.json(assistant_api.handle(body))
+                else:
+                    self.json(junction_search.handle(self.console.video_import, body))
+            except (ValueError, RecursionError) as error:
                 self.json({"error": str(error)}, 400)
             return
         actions = {"/api/start": self.console.start, "/api/step": self.console.step,

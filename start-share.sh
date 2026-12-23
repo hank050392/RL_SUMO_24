@@ -9,5 +9,4 @@ if [[ ! -x .share-env/bin/python ]]; then
 fi
 source .share-env/bin/activate
 python -m pip install --disable-pip-version-check -q -r requirements-share.txt
-python download_models.py --video-only
 exec python tunnel.py

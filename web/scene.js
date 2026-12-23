@@ -238,8 +238,9 @@ const videoScene = (() => {
     setMode("signal");
   }
 
+  let original = null, percent = 100;
   function sceneConfig() {
-    return {center, arms: arms.slice(), lane_counts: laneCounts.map(pair => pair.slice()), ring_radius: layout.value === "roundabout" ? Number(radius.value) / 100 : 0};
+    return {percent, center, arms: arms.slice(), lane_counts: laneCounts.map(pair => pair.slice()), ring_radius: layout.value === "roundabout" ? Number(radius.value) / 100 : 0};
   }
 
   async function simulate(config) {
@@ -707,7 +708,8 @@ const videoScene = (() => {
     const panel = $("scene-comparison");
     const {agent, baseline, baseline_type: basis, controlled, training_episodes: episodes, signalized} = data.comparison;
     const showPedestrians = data.pedestrians > 0;
-    $("scene-comparison-title").textContent = "路網通行比較";
+    $("scene-comparison-title").textContent = !$("demand-source").hidden
+      ? sourceName + "｜通行比較" : "路網通行比較";
     $("scene-comparison-description").textContent = showPedestrians ? "同一張 SUMO 路網、相同車流與行人需求"
       : "同一張 SUMO 路網、同一批車輛、相同到車時間與行駛路線";
     const seconds = (value) => value == null ? "—" : `${value.toFixed(1)} 秒`;
@@ -905,14 +907,23 @@ const videoScene = (() => {
   new ResizeObserver(draw).observe(canvas);
   new ResizeObserver(drawComparison).observe($("scene-comparison-chart"));
 
-  async function open(id, filename) {
+  async function open(id, filename, note = "", scale = 100) {
+    if (acting || building) throw Error("請等目前的模擬完成。");
     const newPath = `/api/video/scene/${encodeURIComponent(id)}`;
     const response = await fetch(newPath);
     if (!response.ok) throw Error("無法取得路口資料。");
     const data = await response.json();
     pause();
+    original = {id, filename, note};
+    percent = scale;
+    if (scale !== 100) {
+      filename += " × " + scale + "%";
+      note += " 本輪車流為原始需求的 " + scale + "%，行人需求維持原設定。";
+    }
     path = newPath;
     resetLog();
+    $("demand-source").textContent = note;
+    $("demand-source").hidden = !note;
     sourceName = typeof filename === "string" ? filename.slice(0, 255) : "";
     building = false;
     simulation = null;
@@ -939,14 +950,32 @@ const videoScene = (() => {
     slider.value = 0;
     $("scene-clock").textContent = "00:00";
     $("scene-advice").textContent = "正在準備方案";
-    $("scene-phase").textContent = "影片生成路網";
+    $("scene-phase").textContent = "建立路網中";
     $("scene-control-note").textContent = "選好道路後生成 SUMO 路網";
     prepare(canvas);
     status.textContent = hasBackground ? "請確認入口位置，圓環可在校正區選擇並設定半徑。"
       : data.source === "json" ? "依 JSON 的道路、行穿線與到達資料生成場景。" : "CSV 車流使用通用四向路網。";
     updateCalibration();
     if (arms.length) await generate();
+    if (!simulation) throw Error(status.textContent);
   }
 
-  return {open, pause};
+  function metrics() {
+    if (!simulation) return null;
+    const {agent, baseline, baseline_type, controlled} = simulation.comparison;
+    function values(row) {
+      if (!row) return null;
+      const {arrived, mean_wait_s, max_stop_s, over_60_count, pedestrian_mean_wait_s} = row;
+      return {arrived, mean_wait_s, max_stop_s, over_60_count, pedestrian_mean_wait_s};
+    }
+    return {percent, vehicles: simulation.vehicles, baseline_type, agent: values(agent),
+      baseline: values(baseline), manual: values(controlled)};
+  }
+
+  async function rescale(scale) {
+    if (!original) throw Error("請先選擇路口或載入棒球場。");
+    await open(original.id, original.filename, original.note, scale);
+  }
+
+  return {open, pause, metrics, rescale};
 })();

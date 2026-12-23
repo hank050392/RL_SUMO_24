@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import secrets
-from tempfile import NamedTemporaryFile
+import junction_search
+import assistant_api
 from time import monotonic
 
 import uvicorn
@@ -26,7 +27,7 @@ from video_import import VideoImport
 ROOT = Path(__file__).resolve().parent
 MODEL = ROOT / "models" / "visdrone.onnx"
 IDLE_SECONDS = 1800
-LIMITS = {"/api/video": 95_000_000, "/api/traffic-json": 2097152, "/api/traffic-csv": 2097152}
+LIMITS = {"/api/assistant": 8192, "/api/junction": 2048, "/api/traffic-json": 2097152, "/api/traffic-csv": 2097152}
 
 
 @dataclass
@@ -88,7 +89,7 @@ async def homepage(request):
         sessions[token] = Workspace()
     sessions[token].last_seen = monotonic()
     html = (ROOT / "web/index.html").read_text(encoding="utf-8")
-    response = Response(html.replace("<body>", '<body data-sharing="true">'), media_type="text/html")
+    response = Response(junction_search.search_page(html).replace("<body>", '<body data-sharing="true">'), media_type="text/html")
     response.set_cookie("traffic", token, httponly=True, samesite="strict",
                         secure=request.url.scheme == "https")
     return response
@@ -128,31 +129,6 @@ def submit(app, state, work, *args):
     task.add_done_callback(app.state.tasks.discard)
 
 
-async def upload_video(request, state, size):
-    if not MODEL.is_file():
-        return error("伺服器缺少影片模型，請先執行 download_models.py。", 503)
-    temp_path = None
-    try:
-        with NamedTemporaryFile(suffix=".mp4", delete=False) as file:
-            temp_path = Path(file.name)
-            async for chunk in request.stream():
-                size -= len(chunk)
-                if size < 0:
-                    return error("影片大小不符。")
-                file.write(chunk)
-        if size:
-            return error("影片上傳不完整。")
-        with state.video.lock:
-            state.video.report = {"status": "analyzing", "progress": 0, "tracks": 0}
-        # VideoImport.analyze takes ownership and deletes the file even on failure.
-        submit(request.app, state, state.video.analyze, temp_path, None, .18, True)
-        temp_path = None
-        return JSONResponse(state.video.snapshot(), status_code=202)
-    finally:
-        if temp_path:
-            temp_path.unlink(missing_ok=True)
-
-
 async def api(request):
     state = request.app.state.sessions.get(request.cookies.get("traffic"))
     if not state:
@@ -184,16 +160,18 @@ async def api(request):
         return error("本瀏覽器的上一個工作仍在處理，請稍後再試。", 409)
     length = request.headers.get("content-length", "")
     if not length.isdecimal() or len(length) > 10 or not 0 < int(length) <= LIMITS.get(path, 32768):
-        return error("檔案過大或空白。MP4 上限 95 MB，CSV、JSON 上限 2 MiB。", 413)
+        return error("檔案過大或空白。CSV、JSON 上限 2 MiB。", 413)
     state.busy = True
     old_job = state.job
     try:
         async with asyncio.timeout(120):
-            if path == "/api/video":
-                return await upload_video(request, state, int(length))
             body = await request.body()
         if len(body) != int(length):
             return error("資料上傳不完整。")
+        if path == "/api/assistant":
+            return JSONResponse(await asyncio.to_thread(assistant_api.handle, body))
+        if path == "/api/junction":
+            return JSONResponse(await asyncio.to_thread(junction_search.handle, state.video, body))
         if path.endswith("/simulate"):
             match = state.video.scene_result(request.path_params["key"])
             if not match:
@@ -222,7 +200,8 @@ async def api(request):
 def create_app(password):
     routes = [
         Route("/", homepage), Route("/{name}", asset),
-        Route("/api/video", api, methods=["GET", "POST"]),
+        Route("/api/assistant", api, methods=["POST"]),
+        Route("/api/junction", api, methods=["POST"]),
         Route("/api/traffic-json", api, methods=["POST"]),
         Route("/api/traffic-csv", api, methods=["POST"]),
         Route("/api/video/scene/{key}", api),
